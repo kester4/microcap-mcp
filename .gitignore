@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Test / tool caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local workdir output (generated circuits and analysis results)
+out/
+*.TNO
+*.ANO
+*.DNO
+*.HNO
+*.INO
+*.SNO
+*.DOC
+*.JPG
+*.jpg

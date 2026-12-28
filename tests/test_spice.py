@@ -1,0 +1,43 @@
+from microcap_mcp.spice import Component, analysis_to_directives, build_spice_text
+
+
+def test_rc_lowpass_text():
+    comps = [
+        Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"voff": 0, "va": 1, "freq": 1000}),
+        Component("resistor", "R1", ["IN", "OUT"], value="1k"),
+        Component("capacitor", "C1", ["OUT", "0"], value="1u"),
+    ]
+    text = build_spice_text(
+        "RC lowpass", comps,
+        analyses=[{"type": "transient", "printstep": "100u", "tstop": "10m"},
+                  {"type": "ac", "sweep": "LIN", "npts": 101, "fmin": 1, "fmax": "100k"}],
+        print_expressions={"TRAN": ["V(IN)", "V(OUT)"], "AC": ["V(OUT)"]},
+    )
+    assert "V1 IN 0 SIN(0 1 1000)" in text
+    assert "R1 IN OUT 1k" in text
+    assert ".TRAN 100u 10m" in text
+    assert ".AC LIN 101 1 100k" in text
+    assert ".PRINT TRAN V(IN) V(OUT)" in text
+    assert text.rstrip().endswith(".END")
+
+
+def test_dc_list_and_op():
+    assert analysis_to_directives({"type": "dc", "var": "V1", "sweep": "LIST",
+                                   "values": [4.0, 4.5, 5.0]}) == [".DC V1 LIST 4 4.5 5"]
+    assert analysis_to_directives({"type": "op"}) == [".OP"]
+    assert analysis_to_directives({"type": "tf", "output": "OUT", "input": "V1"}) == [".TF OUT V1"]
+
+
+def test_pulse_source():
+    c = Component("voltage_source", "V1", ["IN", "0"], source_type="PULSE",
+                  params={"v1": 0, "v2": 5, "td": 0, "tr": "10n", "tf": "10n", "pw": "1u", "per": "10u"})
+    assert c.to_spice_line() == "V1 IN 0 PULSE(0 5 0 10n 10n 1u 10u)"
+
+
+def test_node_count_validation():
+    try:
+        Component("resistor", "R1", ["IN"], value="1k").to_spice_line()
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError")

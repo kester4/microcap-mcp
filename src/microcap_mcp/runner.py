@@ -1,0 +1,148 @@
+"""Run Micro-Cap in batch mode (``mc12 @batch.bat``).
+
+Empirically verified batch grammar for Micro-Cap 12.2: every batch
+line must end with an image command (``/IA``, ``/IC``, ``/IP``,
+``/IF``, ``/I3``, ``/IH``), otherwise the run is rejected with
+"Did not specify what to run".  Global flags ``/S`` (save analysis)
+and ``/quiet`` go on the program command line, not in the batch
+file.  Numeric output goes to ``<circuit>.TNO/.ANO/.DNO`` (or the
+``/NOF`` name), the run log to ``<batch>.DOC``.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from . import numeric
+from .config import MicroCapInstall
+from .cirfile import parse_cir
+
+ANALYSIS_FLAGS = {
+    "transient": "/T",
+    "ac": "/A",
+    "dc": "/D",
+    "hd": "/HD",
+    "harmonic_distortion": "/HD",
+    "id": "/ID",
+    "intermodulation": "/ID",
+    "stability": "/STABILITY",
+    "wc": "/WC",
+    "worst_case": "/WC",
+}
+
+EXT_BY_FLAG = {"/T": "TNO", "/A": "ANO", "/D": "DNO", "/HD": "HNO",
+               "/ID": "INO", "/STABILITY": "SNO", "/WC": "OWC"}
+
+
+def analysis_page_name(circuit_path: Path) -> str:
+    if circuit_path.suffix.lower() == ".cir":
+        try:
+            parsed = parse_cir(circuit_path.read_text(errors="ignore"))
+            # [APage] entries are not surfaced by parse_cir; default is MAIN
+        except OSError:
+            pass
+    return "Main"
+
+
+def build_batch_lines(
+    circuit_name: str,
+    analyses: list[str],
+    defs: list[dict] | None = None,
+    nof: str | None = None,
+    image_output: str = "plot.jpg",
+    wc_output: str | None = None,
+) -> list[str]:
+    """One batch line per analysis, each ending with /IA."""
+    lines: list[str] = []
+    for analysis in analyses:
+        flag = ANALYSIS_FLAGS.get(analysis.lower())
+        if not flag:
+            raise ValueError(f"unsupported batch analysis: {analysis}")
+        parts = [circuit_name]
+        for d in defs or []:
+            parts.append(f'/DEF "{d["name"]} {d["value"]}"')
+        if nof:
+            parts.append(f'/NOF "{nof}"')
+        parts.append(flag)
+        if flag == "/WC":
+            if not wc_output:
+                raise ValueError("worst_case analysis requires wc_output (expression)")
+            parts.append(f"/Output={wc_output}")
+        parts.append(f'/IA Page="Main" Output="{image_output}"')
+        lines.append(" ".join(parts))
+    return lines
+
+
+def _find_output_file(directory: Path, stem: str, ext: str) -> Path | None:
+    for p in directory.iterdir():
+        if p.is_file() and p.stem.lower() == stem.lower() and p.suffix.lower() == "." + ext.lower():
+            return p
+    return None
+
+
+def run_batch(
+    install: MicroCapInstall,
+    circuit_path: Path,
+    analyses: list[str],
+    defs: list[dict] | None = None,
+    nof: str | None = None,
+    save_analysis: bool = False,
+    timeout: int = 120,
+    wc_output: str | None = None,
+) -> dict:
+    if not install.exe:
+        return {"ok": False, "error": "Micro-Cap executable not found", "install": install.to_dict()}
+    circuit_path = Path(circuit_path).resolve()
+    if not circuit_path.is_file():
+        return {"ok": False, "error": f"circuit file not found: {circuit_path}"}
+    workdir = circuit_path.parent
+    batch_name = f"{circuit_path.stem}_batch.bat"
+    batch_path = workdir / batch_name
+    image_output = f"{circuit_path.stem}_plot.jpg"
+    lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_output, wc_output)
+    batch_path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+    args = [str(install.exe)]
+    if save_analysis:
+        args.append("/S")
+    # NOTE: /quiet suppresses /IA image output, so it must not be used
+    # when plot images are wanted (they are always requested).
+    args.append("@" + str(batch_path))
+    try:
+        proc = subprocess.run(args, cwd=str(workdir), capture_output=True, text=True, timeout=timeout)
+        exit_code = proc.returncode
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        exit_code = None
+        timed_out = True
+    doc_path = workdir / (batch_path.stem + ".DOC")
+    doc_text = doc_path.read_text(errors="ignore") if doc_path.is_file() else ""
+    doc = numeric.parse_batch_doc(doc_text) if doc_text else {}
+    outputs: dict[str, dict] = {}
+    for analysis in analyses:
+        flag = ANALYSIS_FLAGS.get(analysis.lower())
+        ext = EXT_BY_FLAG.get(flag or "", "TNO")
+        stem = nof or circuit_path.stem
+        out_file = _find_output_file(workdir, stem, ext)
+        if out_file:
+            outputs[analysis] = {
+                "file": str(out_file),
+                "parsed": numeric.parse_numeric_output(out_file.read_text(errors="ignore")),
+            }
+        else:
+            outputs[analysis] = {"file": None, "parsed": None}
+    image_file = _find_output_file(workdir, Path(image_output).stem, "jpg")
+    ok = (not timed_out) and bool(doc.get("simulations")) and not doc.get("errors")
+    return {
+        "ok": ok,
+        "timed_out": timed_out,
+        "exit_code": exit_code,
+        "circuit": str(circuit_path),
+        "batch_file": str(batch_path),
+        "batch_lines": lines,
+        "doc_file": str(doc_path) if doc_path.is_file() else None,
+        "doc": doc,
+        "outputs": outputs,
+        "image": str(image_file) if image_file else None,
+    }

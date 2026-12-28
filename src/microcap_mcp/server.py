@@ -1,0 +1,430 @@
+"""MCP server for Micro-Cap 12.
+
+Tools cover the everyday workflow: build SPICE circuits (.ckt) and
+schematics (.cir), run batch analyses (transient, AC, DC, harmonic /
+intermodulation distortion, stability, worst-case), edit component
+values, read existing circuits and numeric output, and inspect the
+installed libraries / example circuits.
+
+Batch mode is the only non-interactive execution path.  Every batch
+line must end with an image command (see runner.py).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+from . import catalog, cirfile, numeric, runner, schematic
+from .config import (
+    detect_install,
+    ensure_workdir,
+    repair_mcap_dat_paths,
+    safe_output_path,
+    workdir,
+)
+from .spice import Component, analysis_to_directives, build_spice_text, parse_spice_text
+
+mcp = FastMCP("microcap")
+
+
+def _install():
+    return detect_install()
+
+
+def _component_from_dict(d: dict) -> Component:
+    return Component(
+        kind=d.get("kind", "raw"),
+        part=d.get("part", ""),
+        nodes=list(d.get("nodes", [])),
+        value=d.get("value"),
+        model=d.get("model"),
+        source_type=d.get("source_type"),
+        params=dict(d.get("params", {})),
+        raw=d.get("raw"),
+    )
+
+
+def _analyses_to_print_map(analyses: list[dict]) -> dict[str, list[str]]:
+    """Default .PRINT expressions: plot every node voltage per analysis."""
+    result: dict[str, list[str]] = {}
+    for a in analyses:
+        kind = a.get("type", "").lower()
+        exprs = a.get("print_expressions")
+        if exprs:
+            key = {"transient": "TRAN", "ac": "AC", "dc": "DC"}.get(kind)
+            if key:
+                result[key] = list(exprs)
+    return result
+
+
+# ---------------------------------------------------------------- install
+
+@mcp.tool()
+def microcap_install_status() -> dict:
+    """Detect the Micro-Cap 12 installation and report broken library paths."""
+    inst = _install()
+    return inst.to_dict()
+
+
+@mcp.tool()
+def microcap_repair_paths() -> dict:
+    """Fix stale COMPONENT_FILE/SHAPE_FILE/TITLE_BLOCK_FILE paths in mcap.dat.
+
+    A backup (mcap.dat.bak-agent) is written next to the original.
+    Only use this when microcap_install_status reports broken_paths.
+    """
+    inst = _install()
+    return repair_mcap_dat_paths(inst)
+
+
+@mcp.tool()
+def microcap_open_in_gui(path: str) -> dict:
+    """Launch Micro-Cap 12 with the given circuit file (human inspection)."""
+    inst = _install()
+    if not inst.exe:
+        return {"ok": False, "error": "Micro-Cap executable not found"}
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {path}"}
+    subprocess.Popen([str(inst.exe), str(p)], cwd=str(inst.home or p.parent))
+    return {"ok": True, "launched": str(inst.exe), "file": str(p)}
+
+
+# ------------------------------------------------------------- browsing
+
+@mcp.tool()
+def microcap_list_examples(kind: str = "all", limit: int = 200) -> dict:
+    """List example circuits from the Micro-Cap DATA folder.
+
+    kind: "all" | "schematic" (.cir) | "spice" (.ckt/.cir)
+    """
+    inst = _install()
+    return {"examples": catalog.list_examples(inst, kind, limit)}
+
+
+@mcp.tool()
+def microcap_list_libraries() -> dict:
+    """List model/component library files in the Micro-Cap LIBRARY folder."""
+    inst = _install()
+    return {"libraries": catalog.list_libraries(inst)}
+
+
+@mcp.tool()
+def microcap_component_catalog(limit: int = 500) -> dict:
+    """List schematic component types found in example .cir files (compdefs)."""
+    inst = _install()
+    return {"components": catalog.scan_compdefs(inst, limit)}
+
+
+@mcp.tool()
+def microcap_search_models(query: str, limit: int = 20) -> dict:
+    """Search .lib/.lbr files for a .MODEL definition by name."""
+    inst = _install()
+    return {"models": catalog.search_models(inst, query, limit)}
+
+
+@mcp.tool()
+def microcap_read_circuit(path: str) -> dict:
+    """Parse an existing .cir or .ckt circuit file into a structured summary."""
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {path}"}
+    text = p.read_text(errors="ignore")
+    if p.suffix.lower() == ".cir":
+        return {"ok": True, "kind": "schematic", **cirfile.parse_cir(text)}
+    return {"ok": True, "kind": "spice", **parse_spice_text(text)}
+
+
+# ------------------------------------------------------------- creation
+
+@mcp.tool()
+def microcap_create_spice(
+    title: str,
+    components: list[dict],
+    analyses: list[dict] | None = None,
+    models: list[str] | None = None,
+    params: list[dict] | None = None,
+    defines: list[dict] | None = None,
+    includes: list[str] | None = None,
+    filename: str = "circuit.ckt",
+    print_expressions: dict[str, list[str]] | None = None,
+) -> dict:
+    """Build a SPICE (.ckt) circuit file and save it in the workdir.
+
+    Component example: {"kind": "resistor", "part": "R1",
+    "nodes": ["IN", "OUT"], "value": "1k"}.  Kinds: resistor,
+    capacitor, inductor, diode, bjt, mosfet, jfet, voltage_source,
+    current_source, subckt, tline, raw.  Sources use source_type
+    (DC/AC/SIN/PULSE/PWL/EXP/SFFM) and params.  Analyses: transient,
+    ac, dc, op, tf, noise, sens, step (see Reference Manual ch. 30).
+    print_expressions maps TRAN/AC/DC to expressions for .PRINT.
+    """
+    comps = [_component_from_dict(c) for c in components]
+    pe = print_expressions or _analyses_to_print_map(analyses or [])
+    text = build_spice_text(title, comps, analyses, models, params, defines, includes,
+                            print_expressions=pe)
+    dest = safe_output_path(filename)
+    dest.write_text(text, encoding="ascii")
+    return {"ok": True, "path": str(dest), "text": text}
+
+
+@mcp.tool()
+def microcap_create_schematic(
+    title: str,
+    chain: list[dict],
+    shunts: list[dict] | None = None,
+    analysis_limits: dict | None = None,
+    model_lines: list[str] | None = None,
+    filename: str = "circuit.cir",
+) -> dict:
+    """Build a schematic (.cir) from a series chain of two-terminal parts.
+
+    chain items: {"name": "Resistor", "part": "R1", "value": "1k"}.
+    Supported names: Resistor, Capacitor, Inductor, Diode, Battery,
+    Sine Source, Pulse Source, Voltage Source, Current Source.
+    The first item should be a source; its origin pin is grounded
+    automatically.  shunts are placed below the chain, grounded via
+    their far pin.  analysis_limits: {"transient": {"tstop": "10m",
+    "npts": 51}, "ac": {"fmin": 1, "fmax": "100k", "npts": 101}}.
+    Multi-pin parts (BJT, MOSFET, opamps) are not auto-wired: their
+    pin geometry lives in shape files.
+    """
+    inst = _install()
+    if not inst.found:
+        return {"ok": False, "error": "Micro-Cap installation not found"}
+    try:
+        result = schematic.build_schematic(inst, title, chain, shunts, analysis_limits, model_lines)
+    except Exception as exc:  # noqa: BLE001 - report as tool error
+        return {"ok": False, "error": str(exc)}
+    dest = safe_output_path(filename)
+    dest.write_text(result["text"], encoding="utf-8")
+    return {"ok": True, "path": str(dest), "template": result["template"],
+            "chain": chain, "shunts": shunts or []}
+
+
+@mcp.tool()
+def microcap_convert_spice_to_schematic(
+    source_path: str,
+    filename: str = "converted.cir",
+) -> dict:
+    """Best-effort conversion of a .ckt with only two-terminal parts.
+
+    Components are placed in file order on a horizontal chain.
+    Returns an error listing the unsupported components if the file
+    contains multi-pin devices.
+    """
+    p = Path(source_path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {source_path}"}
+    parsed = parse_spice_text(p.read_text(errors="ignore"))
+    name_map = {"R": "Resistor", "C": "Capacitor", "L": "Inductor", "D": "Diode"}
+    chain: list[dict] = []
+    unsupported: list[str] = []
+    for comp in parsed["components"]:
+        letter = comp["part"][0].upper()
+        if letter in name_map:
+            tokens = comp["line"].split()
+            value = tokens[-1] if len(tokens) > 3 else None
+            chain.append({"name": name_map[letter], "part": comp["part"], "value": value})
+        elif letter in ("V", "I"):
+            chain.append({"name": "Voltage Source" if letter == "V" else "Current Source",
+                          "part": comp["part"], "value": None})
+        else:
+            unsupported.append(comp["part"])
+    if unsupported:
+        return {"ok": False, "error": f"unsupported multi-pin components: {unsupported}"}
+    if not chain:
+        return {"ok": False, "error": "no two-terminal components found"}
+    return microcap_create_schematic(p.stem, chain, filename=filename)
+
+
+@mcp.tool()
+def microcap_edit_component_value(path: str, part: str, key: str, value: str,
+                                   output_path: str | None = None) -> dict:
+    """Edit one attribute of a component in a .cir file.
+
+    Example: key="RESISTANCE", value="4.7k" for part "R1".
+    By default a new file ``<stem>_edited.cir`` is written in the
+    workdir; pass output_path to choose the destination.
+    """
+    p = Path(path)
+    if not p.is_file() or p.suffix.lower() != ".cir":
+        return {"ok": False, "error": "expected an existing .cir file"}
+    text = p.read_text(errors="ignore")
+    new_text, changed = cirfile.set_component_attribute(text, part, key, value)
+    if not changed:
+        return {"ok": False, "error": f"component {part} not found in {path}"}
+    dest = safe_output_path(output_path) if output_path else safe_output_path(f"{p.stem}_edited.cir")
+    dest.write_text(new_text, encoding="utf-8")
+    return {"ok": True, "path": str(dest), "part": part, "key": key, "value": value}
+
+
+# ------------------------------------------------------------- analysis
+
+@mcp.tool()
+def microcap_run_analysis(
+    path: str,
+    analyses: list[str],
+    defs: list[dict] | None = None,
+    nof: str | None = None,
+    save_analysis: bool = False,
+    timeout: int = 120,
+    wc_output: str | None = None,
+) -> dict:
+    """Run batch analyses on an existing .cir or .ckt file.
+
+    analyses: transient, ac, dc, hd, id, stability, wc.
+    defs: [{"name": "IND", "value": "1"}] for .DEFINE substitution.
+    nof: numeric-output base name (Micro-Cap adds .TNO/.ANO/.DNO).
+    wc requires wc_output (an expression, e.g. "v(OUT)").
+    Returns the batch log summary and parsed numeric output.
+    """
+    inst = _install()
+    return runner.run_batch(inst, Path(path), analyses, defs, nof, save_analysis, timeout, wc_output)
+
+
+@mcp.tool()
+def microcap_run_transient(
+    path: str,
+    printstep: str = "1u",
+    tstop: str = "10m",
+    npts: int = 101,
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+) -> dict:
+    """Run transient analysis on a .ckt (sets .TRAN/.PRINT) or a .cir.
+
+    For .ckt files the .TRAN/.PRINT directives are appended to a
+    copy in the workdir before running.  For .cir files the stored
+    [Limits] are used.
+    """
+    return _run_spice_analysis(path, "transient", {"printstep": printstep, "tstop": tstop,
+                                                   "npts": npts, "temp": temp},
+                               print_expressions, "TRAN")
+
+
+@mcp.tool()
+def microcap_run_ac(
+    path: str,
+    sweep: str = "LIN",
+    npts: int = 101,
+    fmin: str = "1",
+    fmax: str = "100k",
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+) -> dict:
+    """Run AC analysis on a .ckt (sets .AC/.PRINT) or a .cir."""
+    return _run_spice_analysis(path, "ac", {"sweep": sweep, "npts": npts, "fmin": fmin,
+                                            "fmax": fmax, "temp": temp},
+                               print_expressions, "AC")
+
+
+@mcp.tool()
+def microcap_run_dc(
+    path: str,
+    var: str = "V1",
+    sweep: str = "LIN",
+    start: str = "0",
+    stop: str = "5",
+    step: str = "0.1",
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+) -> dict:
+    """Run DC analysis on a .ckt (sets .DC/.PRINT) or a .cir."""
+    return _run_spice_analysis(path, "dc", {"sweep": sweep, "var": var, "start": start,
+                                            "stop": stop, "step": step, "temp": temp},
+                               print_expressions, "DC")
+
+
+def _run_spice_analysis(path: str, kind: str, params: dict,
+                        print_expressions: list[str] | None, print_key: str) -> dict:
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {path}"}
+    if p.suffix.lower() == ".ckt":
+        # Rewrite the file in the workdir with the requested analysis
+        # directives (replace existing same-type directives).
+        text = p.read_text(errors="ignore")
+        lines = [l for l in text.splitlines()
+                 if not l.strip().upper().startswith((".TRAN", ".AC", ".DC", ".PRINT", ".PLOT"))]
+        analysis = {"type": kind, **params}
+        directives = analysis_to_directives(analysis)
+        if print_expressions:
+            directives.append(f".PRINT {print_key} {' '.join(print_expressions)}")
+        if ".END" in text.upper():
+            idx = next(i for i, l in enumerate(lines) if l.strip().upper() == ".END")
+            lines[idx:idx] = directives
+        else:
+            lines.extend(directives + [".END"])
+        dest = safe_output_path(f"{p.stem}_{kind}.ckt")
+        dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+        inst = _install()
+        return runner.run_batch(inst, dest, [kind])
+    inst = _install()
+    return runner.run_batch(inst, p, [kind])
+
+
+@mcp.tool()
+def microcap_run_hd(path: str, timeout: int = 120) -> dict:
+    """Run harmonic-distortion analysis (requires a sine source)."""
+    return microcap_run_analysis(path, ["hd"], timeout=timeout)
+
+
+@mcp.tool()
+def microcap_run_id(path: str, timeout: int = 120) -> dict:
+    """Run intermodulation-distortion analysis (requires two sine sources)."""
+    return microcap_run_analysis(path, ["id"], timeout=timeout)
+
+
+@mcp.tool()
+def microcap_run_stability(path: str, timeout: int = 120) -> dict:
+    """Run stability analysis (requires a Loop Gain Probe component)."""
+    return microcap_run_analysis(path, ["stability"], timeout=timeout)
+
+
+@mcp.tool()
+def microcap_run_worst_case(path: str, output_expression: str,
+                             rss_low: dict | None = None, timeout: int = 120) -> dict:
+    """Run worst-case analysis for an expression.
+
+    rss_low: {"value": ..., "error_tol": ...} for the RSS_LOW bound.
+    Full WC runs use the BEGIN_COMMAND syntax with /RSS_LOW,
+    /RSS_HIGH, /MCA_LOW, /MCA_HIGH, /EVA_LOW, /EVA_HIGH.
+    """
+    inst = _install()
+    return runner.run_batch(inst, Path(path), ["wc"], wc_output=output_expression, timeout=timeout)
+
+
+@mcp.tool()
+def microcap_parse_numeric(path: str) -> dict:
+    """Parse an existing .TNO/.ANO/.DNO numeric output file."""
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {path}"}
+    return {"ok": True, "path": str(p),
+            **numeric.parse_numeric_output(p.read_text(errors="ignore"))}
+
+
+@mcp.tool()
+def microcap_batch_script(path: str, analyses: list[str],
+                          defs: list[dict] | None = None, nof: str | None = None) -> dict:
+    """Generate (but do not run) a batch file for the given analyses."""
+    return {"batch_lines": runner.build_batch_lines(Path(path).name, analyses, defs, nof)}
+
+
+@mcp.tool()
+def microcap_workdir() -> dict:
+    """Return the default workdir for generated circuits and output."""
+    return {"workdir": str(ensure_workdir())}
+
+
+def main() -> None:  # pragma: no cover - entry point
+    mcp.run()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

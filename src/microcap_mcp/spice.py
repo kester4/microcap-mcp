@@ -1,0 +1,244 @@
+"""SPICE (.ckt) circuit model -> Micro-Cap SPICE text.
+
+Micro-Cap accepts plain SPICE text files (.ckt, any extension except
+.cir).  Analysis directives follow the Micro-Cap dialect documented in
+the Reference Manual, Chapter 30 (note in particular that .TRAN takes
+``<printstep> <run stop time> [<print start time> [<max time step>]]``,
+unlike some SPICE flavours).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+LETTERS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# Device first letters that Micro-Cap recognises as SPICE devices.
+DEVICE_LETTERS = set("RCLVDIMJQXSW")
+
+
+@dataclass
+class Component:
+    kind: str  # resistor, capacitor, inductor, voltage_source, ...
+    part: str
+    nodes: list[str] = field(default_factory=list)
+    value: str | None = None
+    model: str | None = None
+    source_type: str | None = None  # DC, AC, SIN, PULSE, PWL, EXP, ...
+    params: dict = field(default_factory=dict)
+    raw: str | None = None  # for kind == "raw"
+
+    def to_spice_line(self) -> str:
+        if self.kind == "raw" and self.raw:
+            return self.raw
+        if self.kind == "resistor":
+            return _two_terminal(self.part, "R", self.nodes, self.value)
+        if self.kind == "capacitor":
+            return _two_terminal(self.part, "C", self.nodes, self.value)
+        if self.kind == "inductor":
+            return _two_terminal(self.part, "L", self.nodes, self.value)
+        if self.kind == "diode":
+            _require(self.nodes, 2, self.part)
+            extra = _params_suffix(self.params)
+            return f"{self.part} {' '.join(self.nodes)} {self.model or ''}{extra}".rstrip()
+        if self.kind == "bjt":
+            _require(self.nodes, 3, self.part)
+            return f"{self.part} {' '.join(self.nodes)} {self.model or ''}".rstrip()
+        if self.kind == "mosfet":
+            _require(self.nodes, 4, self.part)
+            return f"{self.part} {' '.join(self.nodes)} {self.model or ''}".rstrip()
+        if self.kind == "jfet":
+            _require(self.nodes, 3, self.part)
+            return f"{self.part} {' '.join(self.nodes)} {self.model or ''}".rstrip()
+        if self.kind == "voltage_source":
+            return _source_line(self.part, "V", self.nodes, self.source_type, self.params, self.value)
+        if self.kind == "current_source":
+            return _source_line(self.part, "I", self.nodes, self.source_type, self.params, self.value)
+        if self.kind == "subckt":
+            return f"{self.part} {' '.join(self.nodes)} {self.model or ''}".rstrip()
+        if self.kind == "tline":
+            _require(self.nodes, 4, self.part)
+            return f"{self.part} {' '.join(self.nodes)} {self.value or ''}".rstrip()
+        raise ValueError(f"unknown component kind: {self.kind}")
+
+
+def _require(nodes: list[str], n: int, part: str) -> None:
+    if len(nodes) != n:
+        raise ValueError(f"{part}: expected {n} nodes, got {len(nodes)}")
+
+
+def _two_terminal(part: str, letter: str, nodes: list[str], value: str | None) -> str:
+    _require(nodes, 2, part)
+    return f"{part} {' '.join(nodes)} {value or ''}".rstrip()
+
+
+def _params_suffix(params: dict) -> str:
+    if not params:
+        return ""
+    return " " + " ".join(f"{k}={v}" for k, v in params.items())
+
+
+def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, params: dict, value: str | None) -> str:
+    _require(nodes, 2, part)
+    st = (stype or "DC").upper()
+    if st == "DC":
+        dc = params.get("dc", params.get("value", value or "0"))
+        ac = params.get("ac")
+        return f"{part} {' '.join(nodes)} DC {dc}" + (f" AC {ac}" if ac is not None else "")
+    if st == "AC":
+        return f"{part} {' '.join(nodes)} AC {params.get('ac', params.get('value', value or '1'))}"
+    if st == "SIN":
+        return (
+            f"{part} {' '.join(nodes)} SIN({params.get('voff', 0)} "
+            f"{params.get('va', params.get('value', 1))} {params.get('freq', 1000)}"
+            + (f" {params.get('phase', 0)}" if "phase" in params else "")
+            + (f" {params.get('damp', 0)}" if "damp" in params else "")
+            + ")"
+        )
+    if st == "PULSE":
+        return (
+            f"{part} {' '.join(nodes)} PULSE({params.get('v1', 0)} {params.get('v2', 1)} "
+            f"{params.get('td', 0)} {params.get('tr', 0)} {params.get('tf', 0)} "
+            f"{params.get('pw', 1)} {params.get('per', 2)})"
+        )
+    if st == "PWL":
+        pts = params.get("points") or params.get("pwl")
+        if not pts:
+            raise ValueError(f"{part}: PWL source needs params.points")
+        flat = " ".join(str(x) for pair in pts for x in pair)
+        return f"{part} {' '.join(nodes)} PWL({flat})"
+    if st == "EXP":
+        return (
+            f"{part} {' '.join(nodes)} EXP({params.get('v1', 0)} {params.get('v2', 1)} "
+            f"{params.get('td1', 0)} {params.get('tc1', 1)} {params.get('td2', 1)} {params.get('tc2', 1)})"
+        )
+    if st == "SFFM":
+        return (
+            f"{part} {' '.join(nodes)} SFFM({params.get('voff', 0)} {params.get('va', 1)} "
+            f"{params.get('fc', 1000)} {params.get('mdi', 1)} {params.get('fm', 100)})"
+        )
+    raise ValueError(f"{part}: unsupported source type {stype}")
+
+
+def _fmt_num(x) -> str:
+    if isinstance(x, float) and x.is_integer():
+        return str(int(x))
+    return str(x)
+
+
+def analysis_to_directives(analysis: dict) -> list[str]:
+    """Convert one analysis spec into .TRAN/.AC/.DC/... directive lines."""
+    kind = (analysis.get("type") or "").lower()
+    out: list[str] = []
+    if kind == "transient":
+        printstep = analysis.get("printstep", "1u")
+        tstop = analysis.get("tstop", "10m")
+        line = f".TRAN {printstep} {tstop}"
+        if "tstart" in analysis:
+            line += f" {_fmt_num(analysis['tstart'])}"
+            if "tstep" in analysis:
+                line += f" {_fmt_num(analysis['tstep'])}"
+        if analysis.get("uic"):
+            line += " UIC"
+        out.append(line)
+    elif kind == "ac":
+        sweep = (analysis.get("sweep") or "LIN").upper()
+        out.append(f".AC {sweep} {analysis.get('npts', 101)} {analysis.get('fmin', 1)} {analysis.get('fmax', '100k')}")
+    elif kind == "dc":
+        sweep = (analysis.get("sweep") or "LIN").upper()
+        var = analysis.get("var", "V1")
+        if sweep == "LIST":
+            vals = " ".join(_fmt_num(v) for v in analysis.get("values", []))
+            out.append(f".DC {var} LIST {vals}")
+        elif sweep in ("DEC", "OCT"):
+            out.append(f".DC {sweep} {var} {analysis.get('start', 0)} {analysis.get('stop', 1)} {analysis.get('points', 10)}")
+        else:
+            out.append(f".DC {var} {analysis.get('start', 0)} {analysis.get('stop', 1)} {analysis.get('step', 0.1)}")
+        if analysis.get("var2"):
+            # second sweep appended as a second .DC line is not valid SPICE;
+            # Micro-Cap accepts two sweeps on one .DC line only via the GUI.
+            raise ValueError("dc var2 is only supported through the GUI limits dialog; use a single sweep")
+    elif kind == "op":
+        out.append(".OP")
+    elif kind == "tf":
+        out.append(f".TF {analysis.get('output', 'OUT')} {analysis.get('input', 'V1')}")
+    elif kind == "noise":
+        out.append(f".NOISE V({analysis.get('output', 'OUT')}) {analysis.get('source', 'V1')}")
+    elif kind == "sens":
+        exprs = " ".join(analysis.get("expressions", ["V(OUT)"]))
+        out.append(f".SENS {exprs}")
+    elif kind == "step":
+        name = analysis.get("name", "R1")
+        if analysis.get("sweep", "LIN").upper() == "LIST":
+            out.append(f".STEP {name} LIST {' '.join(_fmt_num(v) for v in analysis.get('values', []))}")
+        else:
+            out.append(f".STEP LIN {name} {analysis.get('start', 0)} {analysis.get('stop', 1)} {analysis.get('step', 0.1)}")
+    else:
+        raise ValueError(f"unsupported analysis type: {kind}")
+    if "temp" in analysis:
+        out.append(f".TEMP {analysis['temp']}")
+    return out
+
+
+def build_spice_text(
+    title: str,
+    components: list[Component],
+    analyses: list[dict] | None = None,
+    models: list[str] | None = None,
+    params: list[dict] | None = None,
+    defines: list[dict] | None = None,
+    includes: list[str] | None = None,
+    options: list[str] | None = None,
+    plot_expressions: list[str] | None = None,
+    print_expressions: dict[str, list[str]] | None = None,
+) -> str:
+    """Assemble a .ckt text.
+
+    ``print_expressions`` maps an analysis type (TRAN/AC/DC) to the
+    expressions that should appear in the numeric output table
+    (.PRINT).  Without .PRINT the .TNO/.ANO/.DNO files contain only
+    operating-point data, no sweep table.
+    """
+    lines = [f"* {title}"]
+    for inc in includes or []:
+        lines.append(f".INCLUDE {inc}")
+    for d in defines or []:
+        lines.append(f".DEFINE {d['name']} {d['value']}")
+    for p in params or []:
+        lines.append(f".PARAM {p['name']}={p['value']}")
+    for comp in components:
+        lines.append(comp.to_spice_line())
+    for model in models or []:
+        lines.append(model if model.startswith(".") else f".MODEL {model}")
+    for opt in options or []:
+        lines.append(f".OPTIONS {opt}")
+    for analysis in analyses or []:
+        lines.extend(analysis_to_directives(analysis))
+    for key, exprs in (print_expressions or {}).items():
+        lines.append(f".PRINT {key.upper()} {' '.join(exprs)}")
+    if plot_expressions:
+        # .PLOT needs an analysis type; default to TRAN
+        lines.append(f".PLOT TRAN {' '.join(plot_expressions)}")
+    lines.append(".END")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def parse_spice_text(text: str) -> dict:
+    """Best-effort parse of a .ckt file into components/directives."""
+    components: list[dict] = []
+    directives: list[str] = []
+    models: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("*"):
+            continue
+        if line.startswith("."):
+            if line.upper().startswith(".MODEL"):
+                models.append(line)
+            else:
+                directives.append(line)
+            continue
+        parts = line.split()
+        if parts and parts[0] and parts[0][0].upper() in DEVICE_LETTERS:
+            components.append({"line": line, "part": parts[0], "nodes": parts[1:-1] if len(parts) > 2 else parts[1:]})
+    return {"components": components, "directives": directives, "models": models}
