@@ -26,6 +26,7 @@ TWO_TERMINAL = {
     "Capacitor": "CAPACITANCE",
     "Inductor": "INDUCTANCE",
     "Diode": None,
+    "Zener": None,
     "Battery": "VALUE",
     "Sine Source": "MODEL",
     "Pulse Source": "MODEL",
@@ -56,6 +57,14 @@ def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | 
         if score == len(set(needed_names)):
             return p
     return best
+
+
+def _strip_template_junk(text: str) -> str:
+    """Remove decorative [Object] (rectangles/title block) and
+    [Grid Text] blocks inherited from the template file."""
+    text = re.sub(r"\n\[Object\]\n.*?(?=\n\[|\Z)", "", text, flags=re.S)
+    text = re.sub(r"\n\[Grid Text\]\n.*?(?=\n\[|\Z)", "", text, flags=re.S)
+    return text
 
 
 def _comp_block(name: str, px: tuple[int, int], rot: int, attrs: list[tuple[str, str]]) -> str:
@@ -203,13 +212,9 @@ def build_schematic(
         parts += _wire((sx, y), (sx, y + 64))
         parts += _comp_block("Ground", (sx + SHAPE_LEN, y + 112), 0, [])
         parts += _wire((sx + SHAPE_LEN, y + 64), (sx + SHAPE_LEN, y + 112))
-    parts += (
-        '[Grid Text]\nText="' + title.replace('"', "'") + '"\nPx=100,120\n'
-        "GridSnap=True\nJustifyH=Left\nJustifyV=Bottom\nCBorder=None\n\n"
-    )
-
     out = src[:start] + parts + src[end:]
     last_part = chain[-1]["part"] if chain else "R1"
+    out = _strip_template_junk(out)
     out = _finish(out, analysis_limits, model_lines, last_part)
     return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
 
@@ -302,13 +307,12 @@ def build_schematic_free(
             attrs.append((key, item["value"]))
         if item.get("model"):
             attrs.append(("MODEL", item["model"]))
+        if item.get("package"):
+            attrs.append(("PACKAGE", item["package"]))
         parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
     for a, b in wires:
         parts += _wire(a, b)
-    parts += (
-        '[Grid Text]\nText="' + title.replace('"', "'") + '"\nPx=100,120\n'
-        "GridSnap=True\nJustifyH=Left\nJustifyV=Bottom\nCBorder=None\n\n"
-    )
     out = src[:start] + parts + src[end:]
+    out = _strip_template_junk(out)
     out = _finish(out, analysis_limits, model_lines, plot_part)
     return {"text": out, "template": str(template), "components": components, "wires": wires}

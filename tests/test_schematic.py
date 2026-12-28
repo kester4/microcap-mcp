@@ -28,6 +28,8 @@ def test_build_rc_schematic():
     # chain wires: source far pin -> R1, R1 far pin -> C1 (64 px step)
     assert "Pxs=148,200,164,200" in text
     assert "Pxs=212,200,228,200" in text
+    assert "[Object]" not in text
+    assert "[Grid Text]" not in text
 
 
 def test_build_schematic_free_rotated():
@@ -41,6 +43,8 @@ def test_build_schematic_free_rotated():
             {"name": "Sine Source", "part": "V1", "px": (100, 248), "rot": 3, "model": "V16SIN"},
             {"name": "Diode", "part": "D1", "px": (212, 200), "rot": 2, "model": "DGEN"},
             {"name": "Resistor", "part": "R1", "px": (340, 248), "rot": 3, "value": "470"},
+            {"name": "Zener", "part": "D2", "px": (276, 200), "rot": 1,
+             "model": "1N3879", "package": "DO-203AA"},
             {"name": "Ground", "px": (100, 248), "rot": 0},
         ],
         wires=[((100, 200), (164, 200)), ((276, 200), (340, 200))],
@@ -60,3 +64,10 @@ def test_build_schematic_free_rotated():
     assert "YExp=v(R1)" in text
     assert "XRng=100m,0" in text
     assert "YRng=80,-80" in text
+    # zener uses MODEL + PACKAGE attributes
+    assert "Name=Zener\nPx=276,200\nRot=1" in text
+    assert "V=1N3879" in text
+    assert "ON=22,22,PACKAGE\nV=DO-203AA" in text
+    # no decorative rectangles or title text from the template
+    assert "[Object]" not in text
+    assert "[Grid Text]" not in text
