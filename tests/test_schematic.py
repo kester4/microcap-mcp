@@ -71,3 +71,41 @@ def test_build_schematic_free_rotated():
     # no decorative rectangles or title text from the template
     assert "[Object]" not in text
     assert "[Grid Text]" not in text
+
+
+def test_build_schematic_free_digital_and_waveforms():
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    result = schematic.build_schematic_free(
+        inst,
+        "digital demo",
+        components=[
+            {"name": "Nand2", "part": "U1", "px": (384, 176), "rot": 4,
+             "digital": True},
+            {"name": "JKFF", "part": "U2", "px": (328, 336), "rot": 0,
+             "digital": True, "timing_model": "D0_EFF"},
+            {"name": "Resistor", "part": "R1", "px": (340, 248), "rot": 3, "value": "470"},
+            {"name": "Ground", "px": (100, 248), "rot": 0},
+        ],
+        wires=[((384, 160), (384, 176))],
+        analysis_limits={"transient": {"tstop": "300m", "npts": 51,
+                                       "waveforms": ["d(1)", "d(2)", "v(R1)"]}},
+        stepping={"name": "R1", "from": "1k", "to": "10k", "value": "4.7k"},
+    )
+    text = result["text"]
+    # digital defaults: TIMING MODEL / I/O MODEL / power+ground nodes
+    assert "ON=11,11,TIMING MODEL\nV=D0_GATE" in text
+    assert "ON=22,22,I/O MODEL\nV=IO_STD" in text
+    assert "V=$G_DPWR" in text
+    assert "V=$G_DGND" in text
+    # JKFF uses its own timing model
+    assert "V=D0_EFF" in text
+    # three waveforms, AliasID 1..3, first two digital expressions
+    assert text.count("[WaveForm]") >= 3
+    assert "YExp=d(1)" in text
+    assert "YExp=d(2)" in text
+    assert "AliasID=3" in text
+    # stepping block
+    assert "[Stepping]\nAnalysis=Transient\nIndex=1\nStatus=On" in text
+    assert "Name=R1\nParam=value\nFrom=1k\nTo=10k\nValue=4.7k" in text

@@ -46,6 +46,8 @@ def parse_cir(text: str) -> dict:
     text_areas: list[dict] = []
     compdefs: list[dict] = []
     shapedefs: list[str] = []
+    stepping: list[dict] = []
+    apages: list[dict] = []
     i = 0
     while i < len(sections):
         name, lines = sections[i]
@@ -77,10 +79,21 @@ def parse_cir(text: str) -> dict:
                  "lines": [l[5:].rstrip("\r") if l.startswith("Text=") else l for l in lines if l.startswith("Text=")]}
             )
         elif name == "compdef":
+            pins = []
+            for line in lines:
+                if line.startswith('Pin="'):
+                    pname, _, rest = line[5:].partition('",')
+                    nums = [t.strip() for t in rest.split(",") if re.fullmatch(r"-?\d+", t.strip())]
+                    if len(nums) >= 2:
+                        pins.append({"name": pname, "x": int(nums[0]), "y": int(nums[1])})
             compdefs.append({"name": kv.get("Name"), "definition": kv.get("Definition"),
-                             "shape": kv.get("Shape"), "pin_cnt": kv.get("PinCnt")})
+                             "shape": kv.get("Shape"), "pin_cnt": kv.get("PinCnt"), "pins": pins})
         elif name == "shapedef":
             shapedefs.append(kv.get("Name", ""))
+        elif name == "Stepping":
+            stepping.append(kv)
+        elif name == "APage":
+            apages.append(kv)
         i += 1
     return {
         "header": header,
@@ -91,6 +104,8 @@ def parse_cir(text: str) -> dict:
         "text_areas": text_areas,
         "compdefs": compdefs,
         "shapedefs": shapedefs,
+        "stepping": stepping,
+        "apages": apages,
         "section_count": len(sections),
     }
 

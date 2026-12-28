@@ -12,6 +12,8 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_repair_paths` | Исправить устаревшие пути библиотек в `mcap.dat` (с бэкапом) |
 | `microcap_create_spice` | Сгенерировать `.ckt` из списка компонентов |
 | `microcap_create_schematic` | Сгенерировать `.cir` (цепочка R/L/C/источников + шунты) |
+| `microcap_create_schematic_free` | Сгенерировать `.cir` из явных позиций (вертикальные детали, шина земли, многопинные детали, цифровые) |
+| `microcap_component_pins` | Абсолютные позиции пинов компонента (Px/Rot) для прокладки проводов |
 | `microcap_run_analysis` | Batch-запуск: transient, AC, DC, HD, ID, stability, WC |
 | `microcap_run_transient` / `_ac` / `_dc` | Анализ с настройкой пределов (.TRAN/.AC/.DC + .PRINT) |
 | `microcap_run_hd` / `_id` / `_stability` / `_worst_case` | Специализированные анализы |

@@ -93,11 +93,37 @@ def parse_limits(text: str) -> dict:
     return out
 
 
+def parse_digital_states(text: str) -> dict:
+    """Parse 'DC Operating Point Digital States': {node: 0/1}."""
+    out: dict[str, int] = {}
+    marker = "DC Operating Point Digital States"
+    if marker not in text:
+        return out
+    tail = text.split(marker, 1)[1]
+    for line in tail.splitlines():
+        if line.strip() == "":
+            if out:
+                break
+            continue
+        tokens = line.split()
+        i = 0
+        while i + 1 < len(tokens):
+            try:
+                out[tokens[i]] = int(tokens[i + 1])
+            except ValueError:
+                break
+            i += 2
+        if i == 0 and out:
+            break
+    return out
+
+
 def parse_numeric_output(text: str) -> dict:
     return {
         "limits": parse_limits(text),
         "waveform_table": parse_waveform_table(text),
         "operating_point_voltages": parse_operating_point_voltages(text),
+        "operating_point_digital_states": parse_digital_states(text),
         "text_length": len(text),
     }
 

@@ -40,6 +40,17 @@ def test_parse_numeric():
     assert parsed["operating_point_voltages"] == {"IN": 0.0, "OUT": 0.0}
 
 
+def test_parse_digital_states():
+    text = """DC Operating Point Digital States
+=================================
+Node     State Node     State Node     State
+1        0     2        1     3        0
+
+"""
+    assert parse_numeric_output(text)["operating_point_digital_states"] == {
+        "1": 0, "2": 1, "3": 0}
+
+
 def test_parse_batch_doc():
     doc = parse_batch_doc(DOC)
     assert doc["simulations"] == 1

@@ -35,6 +35,70 @@ TWO_TERMINAL = {
 }
 SHAPE_LEN = 48
 GAP = 16
+PIN_SCALE = 8  # compdef Pin x,y units -> pixels (6 units = 48 px)
+
+# Rot -> transform of a compdef Pin (x, y) offset.  Rot 0..3 are
+# rotations (0 identity, 1 = 90 deg CW, 2 = 180, 3 = 270 CW);
+# Rot 4..7 are reflections (4 flip y, 5 anti-diagonal, 6 flip x,
+# 7 main diagonal).  Verified against wire endpoints in hand-built
+# .cir files for NPN, Opamp, JKFF, Nand2, Stim1, Pullup, DClock.
+ROT_TRANSFORMS = {
+    0: lambda x, y: (x, y),
+    1: lambda x, y: (-y, x),
+    2: lambda x, y: (-x, -y),
+    3: lambda x, y: (y, -x),
+    4: lambda x, y: (x, -y),
+    5: lambda x, y: (-y, -x),
+    6: lambda x, y: (-x, y),
+    7: lambda x, y: (y, x),
+}
+
+
+def parse_compdef_pins(template_text: str, name: str) -> list[tuple[str, int, int]]:
+    """Return [(pin_name, x, y)] from a [compdef] block (Pin= lines).
+
+    The first two numeric tokens after the quoted name are the pin
+    coordinates; a leading bare ``d`` token (digital pin marker,
+    e.g. ``Pin="Out",d,9,0``) is skipped.
+    """
+    m = re.search(
+        r"\[compdef\]\nName=" + re.escape(name) + r"\n.*?(?=\n\[compdef\]|\n\[Circuit\])",
+        template_text, re.S,
+    )
+    if not m:
+        return []
+    pins: list[tuple[str, int, int]] = []
+    for pm in re.finditer(r'Pin="([^"]+)",([^\n]*)', m.group(0)):
+        tokens = [t.strip() for t in pm.group(2).split(",")]
+        nums = [t for t in tokens if re.fullmatch(r"-?\d+", t)]
+        if len(nums) >= 2:
+            pins.append((pm.group(1), int(nums[0]), int(nums[1])))
+    return pins
+
+
+def pin_position(px: tuple[int, int], rot: int, pin_xy: tuple[int, int]) -> tuple[int, int]:
+    """Absolute pixel position of a pin at compdef offset *pin_xy*."""
+    transform = ROT_TRANSFORMS.get(rot % 8, ROT_TRANSFORMS[0])
+    dx, dy = transform(pin_xy[0], pin_xy[1])
+    return (px[0] + PIN_SCALE * dx, px[1] + PIN_SCALE * dy)
+
+
+def pin_positions(template_text: str, name: str, px: tuple[int, int], rot: int = 0) -> dict[str, tuple[int, int]]:
+    """{pin_name: (x, y)} for a component placed at *px* with *rot*."""
+    return {pin: pin_position(px, rot, (x, y))
+            for pin, x, y in parse_compdef_pins(template_text, name)}
+
+
+def _digital_attrs(item: dict) -> list[tuple[str, str]]:
+    """Standard digital-component attributes (as in hand-built files)."""
+    return [
+        ("TIMING MODEL", item.get("timing_model", "D0_GATE")),
+        ("I/O MODEL", item.get("io_model", "IO_STD")),
+        ("MNTYMXDLY", "0"),
+        ("IO_LEVEL", "0"),
+        ("POWER NODE", "$G_DPWR"),
+        ("GROUND NODE", "$G_DGND"),
+    ]
 
 
 def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | None:
@@ -67,6 +131,24 @@ def _strip_template_junk(text: str) -> str:
     return text
 
 
+def find_template_with_pins(install: MicroCapInstall, name: str) -> Path | None:
+    """First .cir in DATA whose [compdef] *name* has Pin= entries.
+
+    Any Micro-Cap version is accepted: compdef Pin geometry is
+    identical across versions (the digital examples in DATA are V9).
+    """
+    if not install.data_dir:
+        return None
+    for p in install.data_dir.rglob("*.cir"):
+        try:
+            text = p.read_text(errors="ignore")
+        except OSError:
+            continue
+        if parse_compdef_pins(text, name):
+            return p
+    return None
+
+
 def _comp_block(name: str, px: tuple[int, int], rot: int, attrs: list[tuple[str, str]]) -> str:
     s = f"[Comp]\nName={name}\nPx={px[0]},{px[1]}\n"
     if rot:
@@ -81,43 +163,67 @@ def _wire(a: tuple[int, int], b: tuple[int, int]) -> str:
     return f"[Wire]\nPxs={a[0]},{a[1]},{b[0]},{b[1]}\n\n"
 
 
-def _replace_first_waveform(text: str, analysis: str, xexp: str, yexp: str) -> str:
-    """Replace XExp/YExp of the first [WaveForm] for *analysis*."""
-    pattern = re.compile(
-        r"(\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?)(XExp=)[^\n]*\n(YExp=)[^\n]*",
-        re.S,
-    )
-    def repl(m: re.Match) -> str:
-        return f"{m.group(1)}{m.group(2)}{xexp}\n{m.group(3)}{yexp}"
-    return pattern.sub(repl, text, count=1)
+WAVEFORM_COLORS = ["#0000FF", "#FF0000", "#008000", "#FF00FF", "#FF8000", "#00FFFF"]
 
 
-def _set_waveform_ranges(text: str, analysis: str, xrng: str, yrng: str) -> str:
-    """Set XRng/YRng of the first [WaveForm] for *analysis*."""
-    pattern = re.compile(
-        r"(\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?)(XRng=)[^\n]*\n(YRng=)[^\n]*",
-        re.S,
-    )
-    def repl(m: re.Match) -> str:
-        return f"{m.group(1)}{m.group(2)}{xrng}\n{m.group(3)}{yrng}"
-    return pattern.sub(repl, text, count=1)
+def _set_waveforms(text: str, analysis: str, xexp: str, yexprs: list[str],
+                   xrng: str | None = None, yrng: str | None = None) -> str:
+    """Replace all [WaveForm] blocks for *analysis* with one per expression.
 
-
-def _drop_extra_waveforms(text: str, analysis: str) -> str:
-    """Keep only the first [WaveForm] for *analysis*.
-
-    Templates carry waveforms for nodes that do not exist in the
-    generated circuit; Micro-Cap aborts the run on the first stale
-    expression, so extras are removed.
+    The first template block is cloned for each expression (AliasID
+    1..n, colors cycle blue/red/green/...), matching the multi-curve
+    plots used in lab work (e.g. v(V1) + v(R1), v(out) + ph(v(out))).
     """
     pattern = re.compile(
-        r"\n\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?(?=\n\[|\Z)",
-        re.S,
+        r"\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?(?=\n\[|\Z)", re.S
     )
-    matches = list(pattern.finditer(text))
-    for m in reversed(matches[1:]):
-        text = text[: m.start()] + text[m.end():]
-    return text
+    first = pattern.search(text)
+    if not first:
+        return text
+
+    def make(idx: int, yexp: str) -> str:
+        body = first.group(0)
+        body = re.sub(r"^AliasID=.*$", f"AliasID={idx + 1}", body, flags=re.M)
+        body = re.sub(r"^XExp=.*$", f"XExp={xexp}", body, flags=re.M)
+        body = re.sub(r"^YExp=.*$", f"YExp={yexp}", body, flags=re.M)
+        if xrng:
+            body = re.sub(r"^XRng=.*$", f"XRng={xrng}", body, flags=re.M)
+        if yrng:
+            body = re.sub(r"^YRng=.*$", f"YRng={yrng}", body, flags=re.M)
+        color = WAVEFORM_COLORS[idx % len(WAVEFORM_COLORS)]
+        body = re.sub(r"^Line Color=.*$", f"Line Color={color}", body, flags=re.M)
+        body = re.sub(r"^Text Color=.*$", f"Text Color={color}", body, flags=re.M)
+        return body
+
+    blocks = "\n".join(make(i, y) for i, y in enumerate(yexprs))
+    state = {"done": False}
+
+    def repl(m: re.Match) -> str:
+        if state["done"]:
+            return ""
+        state["done"] = True
+        return blocks
+
+    return pattern.sub(repl, text)
+
+
+def _insert_stepping(text: str, stepping: dict) -> str:
+    """Insert a [Stepping] block before the first [Limits]."""
+    block = (
+        "[Stepping]\n"
+        f"Analysis={stepping.get('analysis', 'Transient')}\n"
+        "Index=1\nStatus=On\n"
+        f"Parameter Type={stepping.get('parameter_type', 'Component')}\n"
+        f"Name={stepping['name']}\n"
+        f"Param={stepping.get('param', 'value')}\n"
+        f"From={stepping['from']}\n"
+        f"To={stepping['to']}\n"
+        f"Value={stepping.get('value', stepping['from'])}\n\n"
+    )
+    idx = text.find("[Limits]")
+    if idx < 0:
+        return text
+    return text[:idx] + block + text[idx:]
 
 
 def _set_limits(text: str, analysis: str, values: dict[str, str]) -> str:
@@ -140,6 +246,7 @@ def build_schematic(
     shunts: list[dict] | None = None,
     analysis_limits: dict | None = None,
     model_lines: list[str] | None = None,
+    stepping: dict | None = None,
 ) -> dict:
     """Build a .cir from a series chain.
 
@@ -215,14 +322,14 @@ def build_schematic(
     out = src[:start] + parts + src[end:]
     last_part = chain[-1]["part"] if chain else "R1"
     out = _strip_template_junk(out)
-    out = _finish(out, analysis_limits, model_lines, last_part)
+    out = _finish(out, analysis_limits, model_lines, last_part, stepping)
     return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
 
 
 def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | None,
-            plot_part: str) -> str:
+            plot_part: str, stepping: dict | None = None) -> str:
     """Fix waveforms/limits for requested analyses and write model lines."""
-    # Fix the first waveform for each requested analysis so the batch
+    # Fix the waveforms for each requested analysis so the batch
     # run does not abort on a stale expression from the template.
     if analysis_limits:
         if "transient" in analysis_limits:
@@ -233,9 +340,11 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "Transient", "T", f"v({plot_part})")
-            out = _set_waveform_ranges(out, "Transient", f"{lim.get('tstop', '10m')},0", "80,-80")
-            out = _drop_extra_waveforms(out, "Transient")
+            out = _set_waveforms(
+                out, "Transient", "T",
+                lim.get("waveforms") or [f"v({plot_part})"],
+                f"{lim.get('tstop', '10m')},0", "80,-80",
+            )
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
             out = _set_limits(out, "AC", {
@@ -244,8 +353,10 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 "Sweep type": str(lim.get("sweep", "Log")),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "AC", "F", f"v({plot_part})")
-            out = _drop_extra_waveforms(out, "AC")
+            out = _set_waveforms(
+                out, "AC", "F",
+                lim.get("waveforms") or [f"v({plot_part})"],
+            )
         if "dc" in analysis_limits:
             lim = analysis_limits["dc"]
             out = _set_limits(out, "DC", {
@@ -253,8 +364,10 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "DC", "DCINPUT1", f"v({plot_part})")
-            out = _drop_extra_waveforms(out, "DC")
+            out = _set_waveforms(
+                out, "DC", "DCINPUT1",
+                lim.get("waveforms") or [f"v({plot_part})"],
+            )
     if model_lines:
         # Write model lines into the first [Text Area] (Page=1)
         def repl_text_area(m: re.Match) -> str:
@@ -264,6 +377,8 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 lines.append(f"Text={model}")
             return "\n".join(lines)
         out = re.sub(r"\[Text Area\]\nSection=0\nPage=1\n.*?(?=\n\[|\Z)", repl_text_area, out, count=1, flags=re.S)
+    if stepping:
+        out = _insert_stepping(out, stepping)
     return out
 
 
@@ -275,14 +390,18 @@ def build_schematic_free(
     analysis_limits: dict | None = None,
     model_lines: list[str] | None = None,
     plot_part: str = "R1",
+    stepping: dict | None = None,
 ) -> dict:
     """Build a .cir from explicit placements.
 
     ``components`` items: {"name", "part", "px": (x, y), "rot": int,
-    "value": ..., "model": ...} — ``rot`` rotates the drawn shape and
-    moves the far pin (48 px from ``px``) accordingly; the origin pin
-    stays at ``px``.  ``wires`` are axis-aligned segments whose
-    endpoints must land exactly on pin positions.
+    "value": ..., "model": ..., "package": ..., "attrs": [(key, value)],
+    "digital": True, "timing_model": ..., "io_model": ...} — ``rot``
+    rotates the drawn shape and moves pins accordingly (see
+    ``pin_positions``); the origin pin stays at ``px``.  ``digital``
+    adds the standard TIMING MODEL / I/O MODEL / POWER NODE /
+    GROUND NODE attribute set.  ``wires`` are axis-aligned segments
+    whose endpoints must land exactly on pin positions.
     """
     needed = [c["name"] for c in components]
     template = _find_template(install, needed)
@@ -309,10 +428,13 @@ def build_schematic_free(
             attrs.append(("MODEL", item["model"]))
         if item.get("package"):
             attrs.append(("PACKAGE", item["package"]))
+        if item.get("digital"):
+            attrs.extend(_digital_attrs(item))
+        attrs.extend(item.get("attrs") or [])
         parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
     for a, b in wires:
         parts += _wire(a, b)
     out = src[:start] + parts + src[end:]
     out = _strip_template_junk(out)
-    out = _finish(out, analysis_limits, model_lines, plot_part)
+    out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
     return {"text": out, "template": str(template), "components": components, "wires": wires}

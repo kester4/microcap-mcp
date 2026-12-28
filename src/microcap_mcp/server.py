@@ -179,25 +179,29 @@ def microcap_create_schematic(
     shunts: list[dict] | None = None,
     analysis_limits: dict | None = None,
     model_lines: list[str] | None = None,
+    stepping: dict | None = None,
     filename: str = "circuit.cir",
 ) -> dict:
     """Build a schematic (.cir) from a series chain of two-terminal parts.
 
     chain items: {"name": "Resistor", "part": "R1", "value": "1k"}.
-    Supported names: Resistor, Capacitor, Inductor, Diode, Battery,
-    Sine Source, Pulse Source, Voltage Source, Current Source.
-    The first item should be a source; its origin pin is grounded
-    automatically.  shunts are placed below the chain, grounded via
-    their far pin.  analysis_limits: {"transient": {"tstop": "10m",
-    "npts": 51}, "ac": {"fmin": 1, "fmax": "100k", "npts": 101}}.
-    Multi-pin parts (BJT, MOSFET, opamps) are not auto-wired: their
-    pin geometry lives in shape files.
+    Supported names: Resistor, Capacitor, Inductor, Diode, Zener,
+    Battery, Sine Source, Pulse Source, Voltage Source, Current
+    Source.  The first item should be a source; its origin pin is
+    grounded automatically.  shunts are placed below the chain,
+    grounded via their far pin.  analysis_limits: {"transient":
+    {"tstop": "10m", "npts": 51}, "ac": {"fmin": 1, "fmax": "100k",
+    "npts": 101}} — transient/ac/dc entries may carry "waveforms":
+    a list of expressions for multi-curve plots.  stepping:
+    {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
+    For arbitrary layouts (vertical parts, ground buses, multi-pin
+    parts) use microcap_create_schematic_free instead.
     """
     inst = _install()
     if not inst.found:
         return {"ok": False, "error": "Micro-Cap installation not found"}
     try:
-        result = schematic.build_schematic(inst, title, chain, shunts, analysis_limits, model_lines)
+        result = schematic.build_schematic(inst, title, chain, shunts, analysis_limits, model_lines, stepping)
     except Exception as exc:  # noqa: BLE001 - report as tool error
         return {"ok": False, "error": str(exc)}
     dest = safe_output_path(filename)
@@ -207,7 +211,67 @@ def microcap_create_schematic(
 
 
 @mcp.tool()
-def microcap_convert_spice_to_schematic(
+def microcap_create_schematic_free(
+    title: str,
+    components: list[dict],
+    wires: list[list] | None = None,
+    analysis_limits: dict | None = None,
+    model_lines: list[str] | None = None,
+    plot_part: str = "R1",
+    stepping: dict | None = None,
+    filename: str = "circuit.cir",
+) -> dict:
+    """Build a schematic (.cir) from explicit component placements.
+
+    Use this for layouts that are not a horizontal chain (vertical
+    sources, ground buses, multi-pin parts).  Component items:
+    {"name": "Resistor", "part": "R1", "px": [x, y], "rot": 0,
+    "value": "1k", "model": ..., "package": ...}.  Pin positions for
+    any component type come from microcap_component_pins; wire
+    endpoints must land exactly on pin positions.  Items with
+    "digital": true get the standard digital attribute set
+    (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).
+    analysis_limits transient/ac/dc may carry "waveforms": a list of
+    expressions plotted as separate curves, e.g. ["v(V1)", "v(R1)"]
+    or ["v(OUT)", "ph(v(OUT))"].  stepping: {"name": "C1",
+    "from": "1u", "to": "101u", "value": "10u"}.
+    """
+    inst = _install()
+    if not inst.found:
+        return {"ok": False, "error": "Micro-Cap installation not found"}
+    wire_list = [(tuple(a), tuple(b)) for a, b in (wires or [])]
+    try:
+        result = schematic.build_schematic_free(
+            inst, title, components, wire_list, analysis_limits, model_lines,
+            plot_part, stepping)
+    except Exception as exc:  # noqa: BLE001 - report as tool error
+        return {"ok": False, "error": str(exc)}
+    dest = safe_output_path(filename)
+    dest.write_text(result["text"], encoding="utf-8")
+    return {"ok": True, "path": str(dest), "template": result["template"],
+            "components": components, "wires": wire_list}
+
+
+@mcp.tool()
+def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
+    """Absolute pixel positions of a component's pins at Px/Rot.
+
+    Derived from the [compdef] Pin offsets of a matching example
+    .cir (scale 8 px/unit, Rot transforms the offset).  Use the
+    result to place [Wire] endpoints when building a schematic.
+    """
+    inst = _install()
+    if not inst.found or not inst.data_dir:
+        return {"ok": False, "error": "Micro-Cap installation not found"}
+    template = schematic.find_template_with_pins(inst, name)
+    if template is None:
+        return {"ok": False, "error": f"no example .cir with Pin entries for {name}"}
+    text = template.read_text(errors="ignore")
+    pins = schematic.pin_positions(text, name, (px[0], px[1]), rot)
+    if not pins:
+        return {"ok": False, "error": f"compdef {name} has no Pin entries in {template}"}
+    return {"ok": True, "name": name, "px": px, "rot": rot,
+            "template": str(template), "pins": {k: list(v) for k, v in pins.items()}}
     source_path: str,
     filename: str = "converted.cir",
 ) -> dict:

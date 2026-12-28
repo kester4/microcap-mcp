@@ -54,6 +54,40 @@ def test_parse():
     assert parsed["waveforms"][0]["YExp"] == "v(C1)"
 
 
+def test_parse_compdef_pins_stepping_apage():
+    text = """[compdef]
+Name=Nand2
+PinCnt=3
+Pin="In0",0,0,-8,-2
+Pin="In1",0,2,-8,-1
+Pin="Out",6,1,-9,-1
+
+[APage]
+Analysis=Transient
+Name="MAIN"
+
+[Stepping]
+Analysis=Transient
+Index=1
+Status=On
+Parameter Type=Component
+Name=C5
+Param=value
+From=1u
+To=101u
+Value=20u
+"""
+    parsed = parse_cir(text)
+    assert parsed["compdefs"][0]["pins"] == [
+        {"name": "In0", "x": 0, "y": 0},
+        {"name": "In1", "x": 0, "y": 2},
+        {"name": "Out", "x": 6, "y": 1},
+    ]
+    assert parsed["apages"] == [{"Analysis": "Transient", "Name": '"MAIN"'}]
+    assert parsed["stepping"][0]["Name"] == "C5"
+    assert parsed["stepping"][0]["From"] == "1u"
+
+
 def test_edit_existing_attr():
     new, changed = set_component_attribute(SAMPLE, "R1", "RESISTANCE", "4.7k")
     assert changed

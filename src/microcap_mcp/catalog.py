@@ -64,21 +64,50 @@ def scan_compdefs(install: MicroCapInstall, limit: int = 500) -> list[dict]:
     return sorted(seen.values(), key=lambda d: d["name"].lower())
 
 
+def _definition_block(lines: list[str], start: int) -> str:
+    """Join a .MODEL/.SUBCKT definition with its '+' continuation lines."""
+    parts = [lines[start].strip()]
+    j = start + 1
+    while j < len(lines) and lines[j].lstrip().startswith("+"):
+        parts.append(lines[j].strip()[1:].strip())
+        j += 1
+    return " ".join(parts)
+
+
 def search_models(install: MicroCapInstall, query: str, limit: int = 20) -> list[dict]:
+    """Search library files for a .MODEL/.SUBCKT definition by name.
+
+    Text libraries (.lib/.mod/.mac) are parsed line by line with
+    continuation lines joined.  Binary libraries (.lbr) are matched
+    by raw byte search and reported without a definition text.
+    """
     if not install.library_dir or not query:
         return []
-    pattern = re.compile(rf"^\s*\.MODEL\s+{re.escape(query)}\b", re.I | re.M)
     out: list[dict] = []
     for p in sorted(install.library_dir.iterdir()):
-        if not p.is_file() or p.suffix.lower() not in (".lib", ".lbr"):
+        if not p.is_file():
+            continue
+        suffix = p.suffix.lower()
+        if suffix == ".lbr":
+            try:
+                data = p.read_bytes()
+            except OSError:
+                continue
+            if query.encode() in data:
+                out.append({"file": str(p), "model": None, "binary": True,
+                            "note": "name found in binary library; definition not text-extractable"})
+            continue
+        if suffix not in (".lib", ".mod", ".mac"):
             continue
         try:
-            text = p.read_text(errors="ignore")
+            lines = p.read_text(errors="ignore").splitlines()
         except OSError:
             continue
-        for m in pattern.finditer(text):
-            line = text[m.start():].splitlines()[0].strip()
-            out.append({"file": str(p), "model": line})
-            if len(out) >= limit:
-                return out
+        for i, line in enumerate(lines):
+            m = re.match(r"^\s*\.(MODEL|SUBCKT)\s+(\S+)", line, re.I)
+            if m and m.group(2).upper() == query.upper():
+                out.append({"file": str(p), "kind": m.group(1).upper(),
+                            "model": _definition_block(lines, i)})
+                if len(out) >= limit:
+                    return out
     return out
