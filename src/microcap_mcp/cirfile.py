@@ -12,6 +12,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+# Attributes drawn on the schematic (Style=8192): the part name and
+# the primary value.  MODEL and PACKAGE stay in the file but hidden,
+# as in hand-built .cir files.
+_VISIBLE_ATTRS = {"PART", "RESISTANCE", "CAPACITANCE", "INDUCTANCE",
+                  "VALUE", "LAPLACE", "ZEXP", "TABLE"}
+
 
 def split_sections(text: str) -> list[tuple[str, list[str]]]:
     """Return [(section_name, lines)] preserving order."""
@@ -165,7 +171,8 @@ def set_component_attribute(text: str, part: str, key: str, value: str) -> tuple
                     out.append("[Attr]")
                     out.append(f"ON=0,0,{key}")
                     out.append(f"V={value}")
-                    out.append("Style=8192")
+                    if key in _VISIBLE_ATTRS:
+                        out.append("Style=8192")
                 changed = True
                 i = k
                 continue
@@ -186,7 +193,10 @@ def append_component(text: str, comp: dict) -> str:
         block.append(f"Rot={comp['rot']}")
     block.append("")
     for idx, (key, value) in enumerate((comp.get("attrs") or {}).items()):
-        block += ["[Attr]", f"ON={idx * 11},{idx * 11},{key}", f"V={value}", "Style=8192", ""]
+        block += ["[Attr]", f"ON={idx * 11},{idx * 11},{key}", f"V={value}"]
+        if key in _VISIBLE_ATTRS:
+            block.append("Style=8192")
+        block.append("")
     idx = text.find("[Schematic]")
     if idx < 0:
         return text + "\r\n".join(block) + "\r\n"

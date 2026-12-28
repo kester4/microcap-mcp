@@ -71,6 +71,11 @@ def test_build_schematic_free_rotated():
     assert "Name=Zener\nPx=276,200\nRot=1" in text
     assert "V=1N3879" in text
     assert "ON=22,22,PACKAGE\nV=DO-203AA" in text
+    # MODEL/PACKAGE stay hidden (no Style=8192); primary values visible
+    assert "ON=11,11,MODEL\nV=DGEN\n\n" in text
+    assert "ON=11,11,RESISTANCE\nV=470\nStyle=8192" in text
+    # node numbers shown by default, as in hand-built files
+    assert "Show Nodes=True" in text
     # no decorative rectangles or title text from the template
     assert "[Object]" not in text
     assert "[Grid Text]" not in text
@@ -184,3 +189,42 @@ def test_build_schematic_free_switch_and_voltage_source():
     assert "Name=Switch\nPx=328,88\nRot=3" in text
     assert "V=V, 32.99, 33" in text
     assert "Pxs=328,88,328,40" in text
+
+
+def test_build_schematic_free_d45_bridge():
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    # Diamond bridge from a hand-built file: D45 pins are (0,0) and
+    # (5,5) grid units, so Rot=3 puts the cathode at (+40,-40) px
+    # and Rot=7 at (+40,+40) px from Px.
+    result = schematic.build_schematic_free(
+        inst, "D45 bridge",
+        components=[
+            {"name": "Sine Source", "part": "V1", "px": (224, 288), "rot": 3,
+             "model": "60HZ"},
+            {"name": "D45", "part": "D1", "px": (344, 224), "rot": 3,
+             "model": "$GENERIC", "package": "DO-203AA"},
+            {"name": "D45", "part": "D2", "px": (384, 184), "rot": 7,
+             "model": "$GENERIC", "package": "DO-203AA"},
+            {"name": "Resistor", "part": "R1", "px": (520, 304), "rot": 5,
+             "value": "470"},
+            {"name": "Ground", "px": (296, 304), "rot": 7},
+        ],
+        wires=[((344, 224), (384, 184))],
+        analysis_limits={"transient": {"tstop": "0.04", "tstep": "0.00001",
+                                       "npts": 51, "waveforms": ["v(R1)", "i(R1)"]}},
+        model_lines=[".MODEL 60HZ SIN (A=2.828 F=50)",
+                     ".MODEL $GENERIC D (BV=500)"],
+        plot_part="R1",
+    )
+    text = result["text"]
+    assert "Name=D45\nPx=344,224\nRot=3" in text
+    assert "ON=11,11,MODEL\nV=$GENERIC\n\n" in text  # hidden, like hand-built
+    assert "Show Nodes=True" in text
+    assert "[Stepping]" not in text  # template stepping blocks stripped
+    template_text = open(result["template"], errors="ignore").read()
+    assert schematic.pin_positions(template_text, "D45", (344, 224), 3) == {
+        "Anode": (344, 224), "Cathode": (384, 184)}
+    assert schematic.pin_positions(template_text, "D45", (384, 184), 7) == {
+        "Anode": (384, 184), "Cathode": (424, 224)}

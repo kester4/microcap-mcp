@@ -197,13 +197,24 @@ def find_template_with_pins(install: MicroCapInstall, name: str) -> Path | None:
     return None
 
 
+# Attributes drawn on the schematic (Style=8192): the part name and
+# the primary value (resistance/capacitance/inductance, source VALUE,
+# transfer function).  MODEL and PACKAGE stay in the file but hidden,
+# as in hand-built .cir files (e.g. no "$GENERIC" under a diode).
+_VISIBLE_ATTRS = {"PART", "RESISTANCE", "CAPACITANCE", "INDUCTANCE",
+                  "VALUE", "LAPLACE", "ZEXP", "TABLE"}
+
+
 def _comp_block(name: str, px: tuple[int, int], rot: int, attrs: list[tuple[str, str]]) -> str:
     s = f"[Comp]\nName={name}\nPx={px[0]},{px[1]}\n"
     if rot:
         s += f"Rot={rot}\n"
     s += "\n"
     for idx, (key, value) in enumerate(attrs):
-        s += f"[Attr]\nON={idx * 11},{idx * 11},{key}\nV={value}\nStyle=8192\n\n"
+        s += f"[Attr]\nON={idx * 11},{idx * 11},{key}\nV={value}\n"
+        if key in _VISIBLE_ATTRS:
+            s += "Style=8192\n"
+        s += "\n"
     return s
 
 
@@ -402,6 +413,8 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             plot_part: str, stepping: dict | None = None) -> str:
     """Fix waveforms/limits for requested analyses and write model lines."""
     out = _normalize_page_colors(out)
+    # Hand-built files show node numbers by default; templates hide them.
+    out = re.sub(r"^Show Nodes=False$", "Show Nodes=True", out, flags=re.M)
     # Fix the waveforms for each requested analysis so the batch
     # run does not abort on a stale expression from the template.
     if analysis_limits:
@@ -465,6 +478,9 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 lines.append(f"Text={model}")
             return "\n".join(lines)
         out = re.sub(r"\[Text Area\]\nSection=0\nPage=1\n.*?(?=\n\[|\Z)", repl_text_area, out, count=1, flags=re.S)
+    # Drop template [Stepping] blocks (they reference components of
+    # the template circuit, e.g. THY2's RT, and abort the run).
+    out = re.sub(r"\n\[Stepping\]\n.*?(?=\n\[|\Z)", "", out, flags=re.S)
     if stepping:
         out = _insert_stepping(out, stepping)
     return out
