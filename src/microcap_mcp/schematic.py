@@ -83,6 +83,34 @@ def _replace_first_waveform(text: str, analysis: str, xexp: str, yexp: str) -> s
     return pattern.sub(repl, text, count=1)
 
 
+def _set_waveform_ranges(text: str, analysis: str, xrng: str, yrng: str) -> str:
+    """Set XRng/YRng of the first [WaveForm] for *analysis*."""
+    pattern = re.compile(
+        r"(\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?)(XRng=)[^\n]*\n(YRng=)[^\n]*",
+        re.S,
+    )
+    def repl(m: re.Match) -> str:
+        return f"{m.group(1)}{m.group(2)}{xrng}\n{m.group(3)}{yrng}"
+    return pattern.sub(repl, text, count=1)
+
+
+def _drop_extra_waveforms(text: str, analysis: str) -> str:
+    """Keep only the first [WaveForm] for *analysis*.
+
+    Templates carry waveforms for nodes that do not exist in the
+    generated circuit; Micro-Cap aborts the run on the first stale
+    expression, so extras are removed.
+    """
+    pattern = re.compile(
+        r"\n\[WaveForm\]\nAnalysis=" + re.escape(analysis) + r"\n.*?(?=\n\[|\Z)",
+        re.S,
+    )
+    matches = list(pattern.finditer(text))
+    for m in reversed(matches[1:]):
+        text = text[: m.start()] + text[m.end():]
+    return text
+
+
 def _set_limits(text: str, analysis: str, values: dict[str, str]) -> str:
     """Update key=value pairs inside the first [Limits] for *analysis*."""
     def repl_section(m: re.Match) -> str:
@@ -138,10 +166,19 @@ def build_schematic(
             attrs.append((key, item["value"]))
         if item.get("model"):
             attrs.append(("MODEL", item["model"]))
-        parts += _comp_block(item["name"], px, 0, attrs)
-        if prev_far is not None:
-            parts += _wire(prev_far, px)
-        prev_far = (x + SHAPE_LEN, y)
+        parts += _comp_block(item["name"], px, item.get("rot", 0), attrs)
+        # "reverse" swaps which pin the incoming/outgoing wires touch:
+        # the incoming wire goes to the far pin and the outgoing wire
+        # leaves from the origin pin.  Needed for diodes, whose anode
+        # is the far pin (Rot does not affect pin mapping in batch mode).
+        if item.get("reverse"):
+            if prev_far is not None:
+                parts += _wire(prev_far, (x + SHAPE_LEN, y))
+            prev_far = (x, y)
+        else:
+            if prev_far is not None:
+                parts += _wire(prev_far, px)
+            prev_far = (x + SHAPE_LEN, y)
         x += SHAPE_LEN + GAP
     # ground the source origin pin (first component)
     parts += _comp_block("Ground", (node_x[0], y + 48), 0, [])
@@ -151,16 +188,18 @@ def build_schematic(
         parts += _comp_block("Ground", (node_x[-1] + SHAPE_LEN, y + 48), 0, [])
         parts += _wire((node_x[-1] + SHAPE_LEN, y), (node_x[-1] + SHAPE_LEN, y + 48))
     # shunts: placed below the chain at the node after each series part,
-    # grounded through their far pin
+    # grounded through their far pin.  A shunt may name the chain
+    # component it follows with "after" (default: its list index).
     for idx, shunt in enumerate(shunts or []):
-        sx = node_x[idx] + SHAPE_LEN + GAP if idx < len(node_x) else node_x[-1]
+        after = shunt.get("after", idx)
+        sx = node_x[after] + SHAPE_LEN + GAP if after < len(node_x) else node_x[-1]
         attrs = [("PART", shunt["part"])]
         key = TWO_TERMINAL.get(shunt["name"])
         if key and shunt.get("value"):
             attrs.append((key, shunt["value"]))
         if shunt.get("model"):
             attrs.append(("MODEL", shunt["model"]))
-        parts += _comp_block(shunt["name"], (sx, y + 64), 0, attrs)
+        parts += _comp_block(shunt["name"], (sx, y + 64), shunt.get("rot", 0), attrs)
         parts += _wire((sx, y), (sx, y + 64))
         parts += _comp_block("Ground", (sx + SHAPE_LEN, y + 112), 0, [])
         parts += _wire((sx + SHAPE_LEN, y + 64), (sx + SHAPE_LEN, y + 112))
@@ -184,6 +223,8 @@ def build_schematic(
                 "Temp": str(lim.get("temp", 27)),
             })
             out = _replace_first_waveform(out, "Transient", "T", f"v({last_part})")
+            out = _set_waveform_ranges(out, "Transient", f"0,{lim.get('tstop', '10m')}", "-80,80")
+            out = _drop_extra_waveforms(out, "Transient")
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
             out = _set_limits(out, "AC", {
@@ -193,6 +234,7 @@ def build_schematic(
                 "Temp": str(lim.get("temp", 27)),
             })
             out = _replace_first_waveform(out, "AC", "F", f"v({last_part})")
+            out = _drop_extra_waveforms(out, "AC")
         if "dc" in analysis_limits:
             lim = analysis_limits["dc"]
             out = _set_limits(out, "DC", {
@@ -201,6 +243,7 @@ def build_schematic(
                 "Temp": str(lim.get("temp", 27)),
             })
             out = _replace_first_waveform(out, "DC", "DCINPUT1", f"v({last_part})")
+            out = _drop_extra_waveforms(out, "DC")
     if model_lines:
         # Write model lines into the first [Text Area] (Page=1)
         def repl_text_area(m: re.Match) -> str:

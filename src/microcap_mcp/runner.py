@@ -53,6 +53,7 @@ def build_batch_lines(
     nof: str | None = None,
     image_output: str = "plot.jpg",
     wc_output: str | None = None,
+    pages: dict[str, str] | None = None,
 ) -> list[str]:
     """One batch line per analysis, each ending with /IA."""
     lines: list[str] = []
@@ -60,6 +61,7 @@ def build_batch_lines(
         flag = ANALYSIS_FLAGS.get(analysis.lower())
         if not flag:
             raise ValueError(f"unsupported batch analysis: {analysis}")
+        page = (pages or {}).get(analysis.lower(), "Main")
         parts = [circuit_name]
         for d in defs or []:
             parts.append(f'/DEF "{d["name"]} {d["value"]}"')
@@ -70,7 +72,7 @@ def build_batch_lines(
             if not wc_output:
                 raise ValueError("worst_case analysis requires wc_output (expression)")
             parts.append(f"/Output={wc_output}")
-        parts.append(f'/IA Page="Main" Output="{image_output}"')
+        parts.append(f'/IA Page="{page}" Output="{image_output}"')
         lines.append(" ".join(parts))
     return lines
 
@@ -80,6 +82,21 @@ def _find_output_file(directory: Path, stem: str, ext: str) -> Path | None:
         if p.is_file() and p.stem.lower() == stem.lower() and p.suffix.lower() == "." + ext.lower():
             return p
     return None
+
+
+def _apage_names(circuit_path: Path) -> dict[str, str]:
+    """Map analysis key (transient/ac/dc) to the first [APage] Name in a .cir."""
+    try:
+        text = circuit_path.read_text(errors="ignore")
+    except OSError:
+        return {}
+    by_analysis = {"transient": "Transient", "ac": "AC", "dc": "DC"}
+    pages: dict[str, str] = {}
+    for m in re.finditer(r"\[APage\]\nAnalysis=(\w+)\nName=\"?([^\n\"]+)\"?", text):
+        for key, name in by_analysis.items():
+            if m.group(1).lower() == name.lower() and key not in pages:
+                pages[key] = m.group(2).strip()
+    return pages
 
 
 def run_batch(
@@ -101,7 +118,8 @@ def run_batch(
     batch_name = f"{circuit_path.stem}_batch.bat"
     batch_path = workdir / batch_name
     image_output = f"{circuit_path.stem}_plot.jpg"
-    lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_output, wc_output)
+    pages = _apage_names(circuit_path) if circuit_path.suffix.lower() == ".cir" else {}
+    lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_output, wc_output, pages)
     batch_path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     args = [str(install.exe)]
     if save_analysis:
