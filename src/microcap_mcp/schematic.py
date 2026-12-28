@@ -209,10 +209,16 @@ def build_schematic(
     )
 
     out = src[:start] + parts + src[end:]
+    last_part = chain[-1]["part"] if chain else "R1"
+    out = _finish(out, analysis_limits, model_lines, last_part)
+    return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
+
+
+def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | None,
+            plot_part: str) -> str:
+    """Fix waveforms/limits for requested analyses and write model lines."""
     # Fix the first waveform for each requested analysis so the batch
     # run does not abort on a stale expression from the template.
-    last_part = chain[-1]["part"] if chain else "R1"
-    first_part = chain[0]["part"] if chain else "V1"
     if analysis_limits:
         if "transient" in analysis_limits:
             lim = analysis_limits["transient"]
@@ -222,8 +228,8 @@ def build_schematic(
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "Transient", "T", f"v({last_part})")
-            out = _set_waveform_ranges(out, "Transient", f"0,{lim.get('tstop', '10m')}", "-80,80")
+            out = _replace_first_waveform(out, "Transient", "T", f"v({plot_part})")
+            out = _set_waveform_ranges(out, "Transient", f"{lim.get('tstop', '10m')},0", "80,-80")
             out = _drop_extra_waveforms(out, "Transient")
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
@@ -233,7 +239,7 @@ def build_schematic(
                 "Sweep type": str(lim.get("sweep", "Log")),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "AC", "F", f"v({last_part})")
+            out = _replace_first_waveform(out, "AC", "F", f"v({plot_part})")
             out = _drop_extra_waveforms(out, "AC")
         if "dc" in analysis_limits:
             lim = analysis_limits["dc"]
@@ -242,7 +248,7 @@ def build_schematic(
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
             })
-            out = _replace_first_waveform(out, "DC", "DCINPUT1", f"v({last_part})")
+            out = _replace_first_waveform(out, "DC", "DCINPUT1", f"v({plot_part})")
             out = _drop_extra_waveforms(out, "DC")
     if model_lines:
         # Write model lines into the first [Text Area] (Page=1)
@@ -253,4 +259,56 @@ def build_schematic(
                 lines.append(f"Text={model}")
             return "\n".join(lines)
         out = re.sub(r"\[Text Area\]\nSection=0\nPage=1\n.*?(?=\n\[|\Z)", repl_text_area, out, count=1, flags=re.S)
-    return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
+    return out
+
+
+def build_schematic_free(
+    install: MicroCapInstall,
+    title: str,
+    components: list[dict],
+    wires: list[tuple[tuple[int, int], tuple[int, int]]],
+    analysis_limits: dict | None = None,
+    model_lines: list[str] | None = None,
+    plot_part: str = "R1",
+) -> dict:
+    """Build a .cir from explicit placements.
+
+    ``components`` items: {"name", "part", "px": (x, y), "rot": int,
+    "value": ..., "model": ...} — ``rot`` rotates the drawn shape and
+    moves the far pin (48 px from ``px``) accordingly; the origin pin
+    stays at ``px``.  ``wires`` are axis-aligned segments whose
+    endpoints must land exactly on pin positions.
+    """
+    needed = [c["name"] for c in components]
+    template = _find_template(install, needed)
+    if template is None:
+        raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
+    src = template.read_text(errors="ignore")
+    start = re.search(r"\n\[(Comp|Wire)\]\n", src[src.find("[Circuit]"):])
+    if not start:
+        raise RuntimeError(f"template {template} has no component section")
+    start = src.find("[Circuit]") + start.start() + 1
+    end = src.find("[Schematic]")
+    if end < 0:
+        raise RuntimeError(f"template {template} has no [Schematic] section")
+
+    parts = ""
+    for item in components:
+        attrs: list[tuple[str, str]] = []
+        if item.get("part"):
+            attrs.append(("PART", item["part"]))
+        key = TWO_TERMINAL.get(item["name"])
+        if key and item.get("value"):
+            attrs.append((key, item["value"]))
+        if item.get("model"):
+            attrs.append(("MODEL", item["model"]))
+        parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
+    for a, b in wires:
+        parts += _wire(a, b)
+    parts += (
+        '[Grid Text]\nText="' + title.replace('"', "'") + '"\nPx=100,120\n'
+        "GridSnap=True\nJustifyH=Left\nJustifyV=Bottom\nCBorder=None\n\n"
+    )
+    out = src[:start] + parts + src[end:]
+    out = _finish(out, analysis_limits, model_lines, plot_part)
+    return {"text": out, "template": str(template), "components": components, "wires": wires}
