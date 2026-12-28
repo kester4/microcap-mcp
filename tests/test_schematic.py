@@ -23,6 +23,9 @@ def test_build_rc_schematic():
     assert "Name=Sine Source" in text
     assert "V=1k" in text
     assert "V=1u" in text
+    assert "Attribute Text=Height=-12,FStyle=0,Color=#008000,Name=Verdana" in text
+    assert "Component Color=#0000FF" in text
+    assert "Node Number=Height=-11,FStyle=0,Color=#FF00FF,Name=Arial" in text
     assert "TMax=10m" in text
     assert "YExp=v(C1)" in text
     # chain wires: source far pin -> R1, R1 far pin -> C1 (64 px step)

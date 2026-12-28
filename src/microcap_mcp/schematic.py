@@ -374,9 +374,34 @@ def build_schematic(
     return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
 
 
+def _normalize_page_colors(text: str) -> str:
+    """Use the hand-built-file display colors in the first [Page].
+
+    Templates often carry red attribute text (#FF0000); the user's
+    own .cir files use green attribute text, blue components and
+    magenta node numbers.
+    """
+    page = re.compile(r"(\[Page\]\nIndex=0\n.*?)(?=\n\[Page\]|\n\[Text Area\]|\Z)", re.S)
+    replacements = {
+        "Attribute Text": "Height=-12,FStyle=0,Color=#008000,Name=Verdana",
+        "Component Color": "#0000FF",
+        "Grid Text Color": "Height=-12,FStyle=0,Color=#0000FF,Name=Verdana",
+        "Node Number": "Height=-11,FStyle=0,Color=#FF00FF,Name=Arial",
+    }
+
+    def repl(m: re.Match) -> str:
+        body = m.group(1)
+        for key, value in replacements.items():
+            body = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={value}", body, flags=re.M)
+        return body
+
+    return page.sub(repl, text, count=1)
+
+
 def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | None,
             plot_part: str, stepping: dict | None = None) -> str:
     """Fix waveforms/limits for requested analyses and write model lines."""
+    out = _normalize_page_colors(out)
     # Fix the waveforms for each requested analysis so the batch
     # run does not abort on a stale expression from the template.
     if analysis_limits:
