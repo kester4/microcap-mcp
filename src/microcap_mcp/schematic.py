@@ -32,6 +32,7 @@ TWO_TERMINAL = {
     "Pulse Source": "MODEL",
     "Voltage Source": "VALUE",
     "Current Source": "VALUE",
+    "Switch": "VALUE",  # 4-pin; chain uses the output pair (origin/+48 px)
 }
 SHAPE_LEN = 48
 GAP = 16
@@ -368,6 +369,21 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 out, "DC", "DCINPUT1",
                 lim.get("waveforms") or [f"v({plot_part})"],
             )
+        if "dynamicac" in analysis_limits:
+            lim = analysis_limits["dynamicac"]
+            out = _set_limits(out, "DynamicAC", {
+                "Temp": str(lim.get("temp", 27)),
+                "FreqList": str(lim.get("freq", 50)),
+                "SliderPer": str(lim.get("slider_per", 10)),
+                "FirstValueDisplay": str(lim.get("first_display", "Mag")),
+                "SecondValueDisplay": str(lim.get("second_display", "PhaseDeg")),
+            })
+        if "dynamicdc" in analysis_limits:
+            lim = analysis_limits["dynamicdc"]
+            out = _set_limits(out, "DynamicDC", {
+                "Temp": str(lim.get("temp", 27)),
+                "SliderPer": str(lim.get("slider_per", 10)),
+            })
     if model_lines:
         # Write model lines into the first [Text Area] (Page=1)
         def repl_text_area(m: re.Match) -> str:

@@ -51,6 +51,71 @@ Node     State Node     State Node     State
         "1": 0, "2": 1, "3": 0}
 
 
+DDNO = """********************************************************************************
+***                         Dynamic DC of circuit1-1                         ***
+********************************************************************************
+
+Temperature=27
+
+DC Operating Point Voltages
+===========================
+Node         Voltage  Node         Voltage  Node         Voltage
+1           299.991u  2           -20.000   3            25.000
+
+
+Operating Point for Devices of Type Resistor
+============================================
+Instance:                R1            R2      METER1.R
+V                   20.000       -25.000       299.991u
+Power DC Terms:
+PD                   4.000        12.500
+"""
+
+DANO = """********************************************************************************
+***                            Dynamic AC of 3-1                             ***
+********************************************************************************
+
+Temperature=27
+
+AC Voltages at Frequency=50 (Mag)
+=================================
+Node         Voltage  Node         Voltage  Node         Voltage
+1              537.4  2              537.4  3              537.4
+
+
+AC values for Resistor (Mag)
+============================
+Instance:                R1            R2            R3
+
+Power AC Terms:
+PD                  962.663        2.888K       962.663
+
+AC Pin Currents:
+Ir                    3.583        10.748
+"""
+
+
+def test_parse_dynamic_dc_output():
+    parsed = parse_numeric_output(DDNO)
+    assert parsed["header"]["analysis"] == "Dynamic DC"
+    assert parsed["header"]["circuit"] == "circuit1-1"
+    assert parsed["operating_point_voltages"] == {"1": 299.991e-6, "2": -20.0, "3": 25.0}
+    table = parsed["device_tables"][0]
+    assert table["instances"] == ["R1", "R2", "METER1.R"]
+    assert table["rows"]["V"]["R1"] == "20.000"
+    assert table["rows"]["PD"]["R2"] == "12.500"
+
+
+def test_parse_dynamic_ac_output():
+    parsed = parse_numeric_output(DANO)
+    assert parsed["header"]["analysis"] == "Dynamic AC"
+    assert parsed["ac_voltages"][0]["frequency"] == "50"
+    assert parsed["ac_voltages"][0]["voltages"] == {"1": "537.4", "2": "537.4", "3": "537.4"}
+    tables = {t["heading"]: t for t in parsed["device_tables"]}
+    assert tables["AC values for Resistor (Mag)"]["rows"]["PD"]["R2"] == "2.888K"
+    assert tables["AC Pin Currents"]["rows"]["Ir"]["R1"] == "3.583"
+
+
 def test_parse_batch_doc():
     doc = parse_batch_doc(DOC)
     assert doc["simulations"] == 1

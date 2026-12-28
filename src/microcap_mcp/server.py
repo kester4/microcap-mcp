@@ -122,7 +122,7 @@ def microcap_component_catalog(limit: int = 500) -> dict:
 
 @mcp.tool()
 def microcap_search_models(query: str, limit: int = 20) -> dict:
-    """Search .lib/.lbr files for a .MODEL definition by name."""
+    """Search .lib/.mod/.mac/.lbr files for a .MODEL/.SUBCKT by name."""
     inst = _install()
     return {"models": catalog.search_models(inst, query, limit)}
 
@@ -187,12 +187,15 @@ def microcap_create_schematic(
     chain items: {"name": "Resistor", "part": "R1", "value": "1k"}.
     Supported names: Resistor, Capacitor, Inductor, Diode, Zener,
     Battery, Sine Source, Pulse Source, Voltage Source, Current
-    Source.  The first item should be a source; its origin pin is
-    grounded automatically.  shunts are placed below the chain,
-    grounded via their far pin.  analysis_limits: {"transient":
+    Source, Switch (chain uses the output pair; control pins float).
+    The first item should be a source; its origin pin is grounded
+    automatically.  shunts are placed below the chain, grounded via
+    their far pin.  analysis_limits: {"transient":
     {"tstop": "10m", "npts": 51}, "ac": {"fmin": 1, "fmax": "100k",
     "npts": 101}} — transient/ac/dc entries may carry "waveforms":
-    a list of expressions for multi-curve plots.  stepping:
+    a list of expressions for multi-curve plots.  "dynamicac" /
+    "dynamicdc" set the GUI Dynamic analysis limits (Temp, FreqList,
+    SliderPer, display modes) when the template has them.  stepping:
     {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
     For arbitrary layouts (vertical parts, ground buses, multi-pin
     parts) use microcap_create_schematic_free instead.
@@ -230,11 +233,15 @@ def microcap_create_schematic_free(
     any component type come from microcap_component_pins; wire
     endpoints must land exactly on pin positions.  Items with
     "digital": true get the standard digital attribute set
-    (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).
-    analysis_limits transient/ac/dc may carry "waveforms": a list of
-    expressions plotted as separate curves, e.g. ["v(V1)", "v(R1)"]
-    or ["v(OUT)", "ph(v(OUT))"].  stepping: {"name": "C1",
-    "from": "1u", "to": "101u", "value": "10u"}.
+    (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).  Switch
+    is 4-pin (Plus/Minus Output + Plus/Minus Input, VALUE like
+    "V, 32.99, 33"); a Voltage Source accepts a full VALUE string,
+    e.g. "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 120" for a phase-shifted
+    three-phase source.  analysis_limits transient/ac/dc may carry
+    "waveforms": a list of expressions plotted as separate curves,
+    e.g. ["v(V1)", "v(R1)"] or ["v(OUT)", "ph(v(OUT))"].
+    "dynamicac"/"dynamicdc" set GUI Dynamic analysis limits.
+    stepping: {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
     """
     inst = _install()
     if not inst.found:
@@ -272,6 +279,8 @@ def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
         return {"ok": False, "error": f"compdef {name} has no Pin entries in {template}"}
     return {"ok": True, "name": name, "px": px, "rot": rot,
             "template": str(template), "pins": {k: list(v) for k, v in pins.items()}}
+@mcp.tool()
+def microcap_convert_spice_to_schematic(
     source_path: str,
     filename: str = "converted.cir",
 ) -> dict:
@@ -465,7 +474,7 @@ def microcap_run_worst_case(path: str, output_expression: str,
 
 @mcp.tool()
 def microcap_parse_numeric(path: str) -> dict:
-    """Parse an existing .TNO/.ANO/.DNO numeric output file."""
+    """Parse an existing .TNO/.ANO/.DNO/.DDNO/.DANO numeric output file."""
     p = Path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {path}"}

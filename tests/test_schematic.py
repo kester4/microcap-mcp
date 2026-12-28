@@ -109,3 +109,32 @@ def test_build_schematic_free_digital_and_waveforms():
     # stepping block
     assert "[Stepping]\nAnalysis=Transient\nIndex=1\nStatus=On" in text
     assert "Name=R1\nParam=value\nFrom=1k\nTo=10k\nValue=4.7k" in text
+
+
+def test_build_schematic_free_switch_and_voltage_source():
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    # three-phase style Voltage Source value + 4-pin Switch (lab 3/4)
+    result = schematic.build_schematic_free(
+        inst,
+        "three phase + switch",
+        components=[
+            {"name": "Voltage Source", "part": "V1", "px": (84, 336), "rot": 3,
+             "value": "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 0"},
+            {"name": "Switch", "part": "SW1", "px": (328, 88), "rot": 3,
+             "value": "V, 32.99, 33"},
+            {"name": "Resistor", "part": "R1", "px": (616, 208), "rot": 3, "value": "150"},
+            {"name": "Ground", "px": (376, 240), "rot": 7},
+        ],
+        wires=[((328, 88), (328, 40))],
+        analysis_limits={"dynamicac": {"freq": 50, "first_display": "Mag",
+                                       "second_display": "PhaseDeg"},
+                         "dynamicdc": {"slider_per": 10}},
+    )
+    text = result["text"]
+    assert "Name=Voltage Source\nPx=84,336\nRot=3" in text
+    assert "V=DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 0" in text
+    assert "Name=Switch\nPx=328,88\nRot=3" in text
+    assert "V=V, 32.99, 33" in text
+    assert "Pxs=328,88,328,40" in text

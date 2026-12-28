@@ -50,6 +50,16 @@ def parse_waveform_table(text: str) -> dict | None:
     }
 
 
+def _eng_float(token: str) -> float:
+    """Parse a Micro-Cap engineering value like '299.991u' or '2.888K'."""
+    m = re.fullmatch(r"([-+]?[\d.]+(?:[Ee][-+]?\d+)?)(MEG|G|K|k|M|m|u|n|p|f)?", token)
+    if not m:
+        raise ValueError(token)
+    scale = {"MEG": 1e6, "G": 1e9, "K": 1e3, "k": 1e3, "M": 1e6, "m": 1e-3,
+             "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}.get(m.group(2) or "", 1.0)
+    return float(m.group(1)) * scale
+
+
 def parse_operating_point_voltages(text: str) -> dict:
     """Parse the 'DC Operating Point Voltages' block: {node: voltage}."""
     out: dict[str, float] = {}
@@ -67,7 +77,7 @@ def parse_operating_point_voltages(text: str) -> dict:
         i = 0
         while i + 1 < len(tokens):
             try:
-                out[tokens[i]] = float(tokens[i + 1])
+                out[tokens[i]] = _eng_float(tokens[i + 1])
             except ValueError:
                 break
             i += 2
@@ -118,12 +128,109 @@ def parse_digital_states(text: str) -> dict:
     return out
 
 
+def parse_header(text: str) -> dict:
+    """Parse the banner line, e.g. 'Dynamic DC of circuit1-1'."""
+    m = re.search(r"\*\*\* +(.+? of [^\n]+?)\s+\*\*\*", text)
+    if not m:
+        return {}
+    analysis, _, circuit = m.group(1).partition(" of ")
+    return {"title": m.group(1).strip(), "analysis": analysis.strip(),
+            "circuit": circuit.strip()}
+
+
+def parse_ac_voltages(text: str) -> list[dict]:
+    """Parse 'AC Voltages at Frequency=... (Mag|PhaseDeg)' tables."""
+    out: list[dict] = []
+    for m in re.finditer(r"AC Voltages at Frequency=(\S+) \(([^)]+)\)\n=+\n(.*?)(?=\n\n|\Z)",
+                         text, re.S):
+        voltages: dict[str, str] = {}
+        for line in m.group(3).splitlines():
+            tokens = line.split()
+            if tokens[:2] == ["Node", "Voltage"]:
+                continue
+            i = 0
+            while i + 1 < len(tokens):
+                voltages[tokens[i]] = tokens[i + 1]
+                i += 2
+        out.append({"frequency": m.group(1), "display": m.group(2),
+                    "voltages": voltages})
+    return out
+
+
+def parse_device_tables(text: str) -> list[dict]:
+    """Parse device operating-point tables (fixed-width Instance columns).
+
+    Covers 'Operating Point for Devices of Type X', 'AC values for X
+    (Mag)' and 'AC Pin Currents:' blocks: rows are parameter names
+    with one value per instance column, assigned by column position
+    (missing values leave gaps).
+    """
+    out: list[dict] = []
+    lines = text.splitlines()
+    last_cols: list[tuple[str, int]] | None = None
+    i = 0
+    while i < len(lines):
+        if not re.match(r"^(Operating Point for Devices of Type|AC values for|AC Pin Currents|DC Pin Currents)", lines[i]):
+            i += 1
+            continue
+        heading = lines[i].strip().rstrip(":")
+        j = i + 1
+        # skip the ===== underline
+        while j < len(lines) and set(lines[j].strip()) <= {"="}:
+            j += 1
+        if j < len(lines) and lines[j].strip().startswith("Instance:"):
+            header = lines[j]
+            cols = [(m.group(0), m.start()) for m in re.finditer(r"\S+", header)
+                    if m.group(0) != "Instance:"]
+            last_cols = cols
+            j += 1
+        elif last_cols and "Pin Currents" in heading:
+            # Pin Currents tables reuse the previous table's columns
+            cols = last_cols
+        else:
+            i = j
+            continue
+        rows: dict[str, dict[str, str]] = {}
+        while j < len(lines):
+            line = lines[j]
+            if re.match(r"^(Operating Point for Devices of Type|AC values for|AC Pin Currents|DC Pin Currents)", line):
+                break
+            if not line.strip():
+                j += 1
+                continue
+            if line.strip().endswith(":"):
+                j += 1
+                continue
+            tokens = [(m.group(0), m.start()) for m in re.finditer(r"\S+", line)]
+            if not tokens:
+                j += 1
+                continue
+            param = tokens[0][0]
+            row: dict[str, str] = {}
+            # values are right-aligned just past their instance name
+            for tok, pos in tokens[1:]:
+                for name, start in cols:
+                    if pos <= start + len(name) + 2 and pos + len(tok) >= start:
+                        row[name] = tok
+                        break
+            if row:
+                rows[param] = row
+            j += 1
+        out.append({"heading": heading,
+                    "instances": [name for name, _ in cols], "rows": rows})
+        i = j
+    return out
+
+
 def parse_numeric_output(text: str) -> dict:
     return {
+        "header": parse_header(text),
         "limits": parse_limits(text),
         "waveform_table": parse_waveform_table(text),
         "operating_point_voltages": parse_operating_point_voltages(text),
         "operating_point_digital_states": parse_digital_states(text),
+        "ac_voltages": parse_ac_voltages(text),
+        "device_tables": parse_device_tables(text),
         "text_length": len(text),
     }
 

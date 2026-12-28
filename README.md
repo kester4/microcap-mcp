@@ -19,7 +19,7 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_run_hd` / `_id` / `_stability` / `_worst_case` | Специализированные анализы |
 | `microcap_read_circuit` | Разобрать существующий `.cir`/`.ckt` |
 | `microcap_edit_component_value` | Изменить номинал компонента в `.cir` |
-| `microcap_parse_numeric` | Разобрать `.TNO`/`.ANO`/`.DNO` |
+| `microcap_parse_numeric` | Разобрать `.TNO`/`.ANO`/`.DNO`/`.DDNO`/`.DANO` |
 | `microcap_list_examples`, `microcap_list_libraries`, `microcap_component_catalog`, `microcap_search_models` | Просмотр поставки |
 | `microcap_open_in_gui` | Открыть схему в GUI Micro-Cap |
 
@@ -59,7 +59,9 @@ run"). Сервер это учитывает автоматически. Чис
 ## Ограничения
 
 - Dynamic AC/DC, Monte Carlo, Optimizer — только через GUI
-  (batch-флагов для них нет).
+  (batch-флагов для них нет); их `.DDNO`/`.DANO` разбираются
+  (`microcap_parse_numeric`), а лимиты `DynamicAC`/`DynamicDC`
+  в `.cir` можно задать через `analysis_limits`.
 - Многоклеммные детали (BJT, MOSFET, операционники) в `.cir`
   размещаются без автопроводов: геометрия пинов хранится в
   shape-файлах. Для них надёжный путь — `.ckt`.
