@@ -111,6 +111,49 @@ def test_build_schematic_free_digital_and_waveforms():
     assert "Name=R1\nParam=value\nFrom=1k\nTo=10k\nValue=4.7k" in text
 
 
+def test_build_schematic_free_new_primitives():
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    result = schematic.build_schematic_free(
+        inst, "dependent + macro primitives",
+        components=[
+            {"name": "VofV", "part": "E1", "px": (100, 200), "rot": 0, "value": "2"},
+            {"name": "NFV", "part": "F1", "px": (200, 200), "rot": 0, "value": "5*V(X1)"},
+            {"name": "LFVofV", "part": "E2", "px": (300, 200), "rot": 0,
+             "laplace": "1/(1+1E-6*S)"},
+            {"name": "ZVofV", "part": "E3", "px": (400, 200), "rot": 0,
+             "zexp": "ZFILTER", "clock_frequency": "24K"},
+            {"name": "NTVofV", "part": "E4", "px": (500, 200), "rot": 0,
+             "table": "(0,0) (2,2) (5,3)"},
+            {"name": "Abs", "part": "X1", "px": (600, 200), "rot": 0, "file": "ABS"},
+            {"name": "Clip", "part": "X2", "px": (700, 200), "rot": 0,
+             "file": "CLIP", "params": {"LOW": "-2", "HIGH": "2"}},
+            {"name": "K", "part": "K1", "px": (800, 200), "rot": 0,
+             "inductors": "L1 L2", "coupling": "1"},
+            {"name": "TLine", "part": "T1", "px": (900, 200), "rot": 0,
+             "model": "20cm50Ohm", "pcb": "20cm"},
+            {"name": "User Source", "part": "U1", "px": (100, 300), "rot": 0,
+             "file": "USER2.USR", "expression": "V(OUT1)"},
+        ],
+        wires=[],
+    )
+    text = result["text"]
+    assert "ON=11,11,VALUE\nV=2" in text          # VofV gain
+    assert "ON=11,11,VALUE\nV=5*V(X1)" in text    # NFV expression
+    assert "ON=11,11,LAPLACE\nV=1/(1+1E-6*S)" in text
+    assert "ON=11,11,ZEXP\nV=ZFILTER" in text
+    assert "ON=22,22,CLOCK FREQUENCY\nV=24K" in text
+    assert "ON=11,11,TABLE\nV=(0,0) (2,2) (5,3)" in text
+    assert "ON=11,11,FILE\nV=ABS" in text
+    assert "ON=22,22,Param:LOW\nV=-2" in text
+    assert "ON=33,33,Param:HIGH\nV=2" in text
+    assert "ON=11,11,INDUCTORS\nV=L1 L2" in text
+    assert "ON=22,22,COUPLING\nV=1" in text
+    assert "ON=22,22,PCB\nV=20cm" in text
+    assert "ON=22,22,EXPRESSION\nV=V(OUT1)" in text
+
+
 def test_build_schematic_free_switch_and_voltage_source():
     inst = detect_install()
     if not inst.found or not inst.data_dir:

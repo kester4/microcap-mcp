@@ -34,6 +34,53 @@ TWO_TERMINAL = {
     "Current Source": "VALUE",
     "Switch": "VALUE",  # 4-pin; chain uses the output pair (origin/+48 px)
 }
+# Schematic names whose "value" item field maps to an attribute other
+# than the two-terminal keys above.  Verified against [Comp] blocks in
+# C:\MC12\DATA examples (SYSTEM1, F2, ...).
+VALUE_ATTR = {
+    # Dependent sources: VALUE is the gain / transfer expression.
+    "VofV": "VALUE", "IofV": "VALUE", "EVOFV": "VALUE",
+    "GIOFV": "VALUE", "HVOFI": "VALUE", "FIOFI": "VALUE",
+    # Function sources: VALUE is the expression (NTVofV uses TABLE).
+    "NFV": "VALUE", "NFI": "VALUE", "NTlofl": "VALUE",
+    "NTlofV": "VALUE", "NTVofl": "VALUE", "NTVofV": "VALUE",
+    # Laplace sources: LAPLACE is the transfer function.
+    "LFlofl": "LAPLACE", "LFlovV": "LAPLACE", "LFVofl": "LAPLACE",
+    "LFVofV": "LAPLACE",
+    # Z-transform sources: ZEXP is the Z expression.
+    "ZIofI": "ZEXP", "ZIofV": "ZEXP", "ZVofI": "ZEXP", "ZVofV": "ZEXP",
+    # Remaining waveform / passive sources.
+    "ISource": "VALUE", "Transformer": "VALUE",
+}
+# Free-builder item keys -> [Attr] key, for multi-attribute parts
+# (macros, function/Laplace/Z sources, TLine, K, ...).
+EXTRA_ATTRS = {
+    "file": "FILE", "params": None,  # params: dict -> Param:<key>
+    "table": "TABLE", "laplace": "LAPLACE", "zexp": "ZEXP",
+    "clock_frequency": "CLOCK FREQUENCY", "freq": "FREQ",
+    "expression": "EXPRESSION", "channel": "CHANNEL",
+    "scale": "SCALE", "inductors": "INDUCTORS",
+    "coupling": "COUPLING", "pcb": "PCB",
+    "number_of_datapoints": "NUMBER_OF_DATAPOINTS",
+}
+
+
+def _value_key(name: str) -> str | None:
+    return TWO_TERMINAL.get(name) or VALUE_ATTR.get(name)
+
+
+def _extra_attrs(item: dict) -> list[tuple[str, str]]:
+    """Translate free-builder extras (file/params/table/...) to attrs."""
+    out: list[tuple[str, str]] = []
+    for key, attr_key in EXTRA_ATTRS.items():
+        if key not in item or item[key] is None:
+            continue
+        if key == "params":
+            for pname, pvalue in item["params"].items():
+                out.append((f"Param:{pname}", str(pvalue)))
+        elif attr_key:
+            out.append((attr_key, str(item[key])))
+    return out
 SHAPE_LEN = 48
 GAP = 16
 PIN_SCALE = 8  # compdef Pin x,y units -> pixels (6 units = 48 px)
@@ -278,7 +325,7 @@ def build_schematic(
         px = (x, y)
         node_x.append(x)
         attrs: list[tuple[str, str]] = [("PART", item["part"])]
-        key = TWO_TERMINAL.get(item["name"])
+        key = _value_key(item["name"])
         if key and item.get("value"):
             attrs.append((key, item["value"]))
         if item.get("model"):
@@ -311,7 +358,7 @@ def build_schematic(
         after = shunt.get("after", idx)
         sx = node_x[after] + SHAPE_LEN + GAP if after < len(node_x) else node_x[-1]
         attrs = [("PART", shunt["part"])]
-        key = TWO_TERMINAL.get(shunt["name"])
+        key = _value_key(shunt["name"])
         if key and shunt.get("value"):
             attrs.append((key, shunt["value"]))
         if shunt.get("model"):
@@ -412,7 +459,11 @@ def build_schematic_free(
 
     ``components`` items: {"name", "part", "px": (x, y), "rot": int,
     "value": ..., "model": ..., "package": ..., "attrs": [(key, value)],
-    "digital": True, "timing_model": ..., "io_model": ...} — ``rot``
+    "digital": True, "timing_model": ..., "io_model": ...,
+    "file": ..., "params": {key: value}, "table": ..., "laplace": ...,
+    "zexp": ..., "clock_frequency": ..., "freq": ..., "expression": ...,
+    "channel": ..., "scale": ..., "inductors": ..., "coupling": ...,
+    "pcb": ..., "number_of_datapoints": ...} — ``rot``
     rotates the drawn shape and moves pins accordingly (see
     ``pin_positions``); the origin pin stays at ``px``.  ``digital``
     adds the standard TIMING MODEL / I/O MODEL / POWER NODE /
@@ -437,7 +488,7 @@ def build_schematic_free(
         attrs: list[tuple[str, str]] = []
         if item.get("part"):
             attrs.append(("PART", item["part"]))
-        key = TWO_TERMINAL.get(item["name"])
+        key = _value_key(item["name"])
         if key and item.get("value"):
             attrs.append((key, item["value"]))
         if item.get("model"):
@@ -446,6 +497,7 @@ def build_schematic_free(
             attrs.append(("PACKAGE", item["package"]))
         if item.get("digital"):
             attrs.extend(_digital_attrs(item))
+        attrs.extend(_extra_attrs(item))
         attrs.extend(item.get("attrs") or [])
         parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
     for a, b in wires:

@@ -231,16 +231,27 @@ def microcap_create_schematic_free(
     {"name": "Resistor", "part": "R1", "px": [x, y], "rot": 0,
     "value": "1k", "model": ..., "package": ...}.  Pin positions for
     any component type come from microcap_component_pins; wire
-    endpoints must land exactly on pin positions.  Items with
-    "digital": true get the standard digital attribute set
+    endpoints must land exactly on pin positions, and ground-bus
+    segments should be split at every drop point (a wire ending in
+    the interior of another wire is not reliably connected).  Items
+    with "digital": true get the standard digital attribute set
     (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).  Switch
     is 4-pin (Plus/Minus Output + Plus/Minus Input, VALUE like
     "V, 32.99, 33"); a Voltage Source accepts a full VALUE string,
     e.g. "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 120" for a phase-shifted
-    three-phase source.  analysis_limits transient/ac/dc may carry
-    "waveforms": a list of expressions plotted as separate curves,
-    e.g. ["v(V1)", "v(R1)"] or ["v(OUT)", "ph(v(OUT))"].
-    "dynamicac"/"dynamicdc" set GUI Dynamic analysis limits.
+    three-phase source.  Dependent sources (VofV, IofV, EVOFV, ...)
+    take "value" as the gain; function sources (NFV, NFI, NTVofV)
+    as the expression/table; Laplace sources (LFVofV, ...) use
+    "laplace"; Z-transform sources use "zexp" + "clock_frequency";
+    macros use "file" + "params" (e.g. {"LOW": "-2"} -> Param:LOW);
+    TLine uses "model" + "pcb"; K uses "inductors" + "coupling".
+    VofV/IofV/LF*/Z* are 4-pin (output pair at +48 px, input pair
+    at the origin, pairs 48 px apart vertically) — use
+    microcap_component_pins for their wire endpoints.  analysis_limits
+    transient/ac/dc may carry "waveforms": a list of expressions
+    plotted as separate curves, e.g. ["v(V1)", "v(R1)"] or
+    ["v(OUT)", "ph(v(OUT))"].  "dynamicac"/"dynamicdc" set GUI
+    Dynamic analysis limits.
     stepping: {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
     """
     inst = _install()
