@@ -141,8 +141,11 @@ def run_batch(
     for analysis in analyses:
         flag = ANALYSIS_FLAGS.get(analysis.lower())
         ext = EXT_BY_FLAG.get(flag or "", "TNO")
-        stem = nof or circuit_path.stem
-        out_file = _find_output_file(workdir, stem, ext)
+        # Micro-Cap sometimes names the numeric file after the circuit
+        # even when /NOF was given; fall back to the circuit stem.
+        out_file = _find_output_file(workdir, nof or circuit_path.stem, ext)
+        if not out_file and nof:
+            out_file = _find_output_file(workdir, circuit_path.stem, ext)
         if out_file:
             outputs[analysis] = {
                 "file": str(out_file),

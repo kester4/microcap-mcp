@@ -35,6 +35,24 @@ def test_pulse_source():
     assert c.to_spice_line() == "V1 IN 0 PULSE(0 5 0 10n 10n 1u 10u)"
 
 
+def test_sin_source_ac_and_ac_sweep_normalization():
+    c = Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"voff": 0, "va": 1, "freq": 50, "ac": 1})
+    assert c.to_spice_line() == "V1 IN 0 SIN(0 1 50) AC 1"
+    assert analysis_to_directives(
+        {"type": "ac", "sweep": "LOG", "npts": 1001, "fmin": 1, "fmax": "20M"}
+    ) == [".AC DEC 1001 1 20Meg"]
+
+
+def test_dc_list_empty_and_lin_single_point_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        analysis_to_directives({"type": "dc", "var": "V1", "sweep": "LIST"})
+    with pytest.raises(ValueError):
+        analysis_to_directives({"type": "dc", "var": "V1", "sweep": "LIN",
+                                "start": "20", "stop": "20"})
+
+
 def test_node_count_validation():
     try:
         Component("resistor", "R1", ["IN"], value="1k").to_spice_line()

@@ -235,7 +235,10 @@ def microcap_create_schematic_free(
     segments should be split at every drop point (a wire ending in
     the interior of another wire is not reliably connected).  Items
     with "digital": true get the standard digital attribute set
-    (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).  Switch
+    (TIMING MODEL / I/O MODEL / POWER NODE / GROUND NODE).  DClock is
+    a Macro: pass "zerowidth"/"onewidth" (or "params") and the builder
+    writes FILE=DClock + Param:ZEROWIDTH/ONEWIDTH automatically.
+    Switch
     is 4-pin (Plus/Minus Output + Plus/Minus Input, VALUE like
     "V, 32.99, 33"); a Voltage Source accepts a full VALUE string,
     e.g. "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 120" for a phase-shifted
@@ -250,7 +253,9 @@ def microcap_create_schematic_free(
     microcap_component_pins for their wire endpoints.  analysis_limits
     transient/ac/dc may carry "waveforms": a list of expressions
     plotted as separate curves, e.g. ["v(V1)", "v(R1)"] or
-    ["v(OUT)", "ph(v(OUT))"].  "dynamicac"/"dynamicdc" set GUI
+    ["v(OUT)", "ph(v(OUT))"].  A "dc" entry needs "source" (the sweep
+    variable, e.g. "V1") or the batch run fails with
+    "Error Source not found".  "dynamicac"/"dynamicdc" set GUI
     Dynamic analysis limits.
     stepping: {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
     """
@@ -417,11 +422,18 @@ def microcap_run_dc(
     step: str = "0.1",
     temp: float = 27,
     print_expressions: list[str] | None = None,
+    values: list | None = None,
 ) -> dict:
-    """Run DC analysis on a .ckt (sets .DC/.PRINT) or a .cir."""
-    return _run_spice_analysis(path, "dc", {"sweep": sweep, "var": var, "start": start,
-                                            "stop": stop, "step": step, "temp": temp},
-                               print_expressions, "DC")
+    """Run DC analysis on a .ckt (sets .DC/.PRINT) or a .cir.
+
+    For sweep="LIST", pass ``values`` (e.g. [20]); a LIN sweep with
+    start == stop is rejected (zero points) — use LIST for one point.
+    """
+    params = {"sweep": sweep, "var": var, "start": start,
+              "stop": stop, "step": step, "temp": temp}
+    if values is not None:
+        params["values"] = values
+    return _run_spice_analysis(path, "dc", params, print_expressions, "DC")
 
 
 def _run_spice_analysis(path: str, kind: str, params: dict,
@@ -444,7 +456,16 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
             lines[idx:idx] = directives
         else:
             lines.extend(directives + [".END"])
-        dest = safe_output_path(f"{p.stem}_{kind}.ckt")
+        # Keep the rewritten copy next to the original file instead of
+        # always dropping it in the workdir root.
+        subdir = None
+        try:
+            rel = p.resolve().relative_to(workdir().resolve())
+            if rel.parent != Path("."):
+                subdir = str(rel.parent)
+        except ValueError:
+            pass
+        dest = safe_output_path(f"{p.stem}_{kind}.ckt", subdir=subdir)
         dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
         inst = _install()
         return runner.run_batch(inst, dest, [kind])

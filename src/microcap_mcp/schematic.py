@@ -171,6 +171,83 @@ def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | 
     return best
 
 
+def _norm_freq_value(value) -> str:
+    """Micro-Cap's .cir Frequency Range rejects a bare ``M`` suffix
+    (``20M`` -> "high limit must be < 1e30"); ``Meg`` is accepted."""
+    s = str(value)
+    m = re.match(r"^([+-]?[\d.]+)[Mm]$", s)
+    return f"{m.group(1)}Meg" if m else s
+
+
+def _block_by_name(text: str, header: str, name: str) -> str | None:
+    m = re.search(rf"\[{header}\]\nName={re.escape(name)}\n.*?(?=\n\[|\Z)", text, re.S)
+    return m.group(0) if m else None
+
+
+def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) -> str:
+    """Copy [compdef]/[shapedef] blocks for names the template lacks.
+
+    Some primitives (e.g. Nand2/Nor2) only have compdefs in old V9
+    example files, while the V12 templates used for the rest of the
+    circuit do not.  Injecting the missing definitions into the header
+    (before [Circuit]) lets Micro-Cap load the generated file.
+    """
+    if not install.data_dir:
+        return src
+    present_comp = set(re.findall(r"\[compdef\]\nName=([^\n]+)", src))
+    present_shape = set(re.findall(r"\[shapedef\]\nName=([^\n]+)", src))
+    missing = [n for n in needed if n not in present_comp]
+    if not missing:
+        return src
+    comp_blocks: dict[str, str] = {}
+    shape_blocks: dict[str, str] = {}
+    for p in install.data_dir.rglob("*.cir"):
+        try:
+            text = p.read_text(errors="ignore")
+        except OSError:
+            continue
+        for name in missing:
+            if name in comp_blocks:
+                continue
+            block = _block_by_name(text, "compdef", name)
+            if block:
+                comp_blocks[name] = block
+        for name, block in list(comp_blocks.items()):
+            shape = re.search(r"^Shape=([^\n]+)", block, re.M)
+            if shape and shape.group(1) not in present_shape and shape.group(1) not in shape_blocks:
+                shape_blocks[shape.group(1)] = _block_by_name(text, "shapedef", shape.group(1)) or ""
+        if len(comp_blocks) == len(missing):
+            # shapes may still be needed; keep scanning for them
+            if all(s in shape_blocks or s in present_shape
+                   for s in (re.search(r"^Shape=([^\n]+)", b, re.M).group(1)
+                             for b in comp_blocks.values() if re.search(r"^Shape=([^\n]+)", b, re.M))):
+                break
+    # follow Root= references of collected shapes
+    queue = list(shape_blocks)
+    while queue:
+        block = shape_blocks[queue.pop()]
+        root = re.search(r'^Root="([^"]+)"', block, re.M)
+        if root and root.group(1) not in present_shape and root.group(1) not in shape_blocks:
+            for p in install.data_dir.rglob("*.cir"):
+                try:
+                    text = p.read_text(errors="ignore")
+                except OSError:
+                    continue
+                found = _block_by_name(text, "shapedef", root.group(1))
+                if found:
+                    shape_blocks[root.group(1)] = found
+                    queue.append(root.group(1))
+                    break
+    if not comp_blocks:
+        return src
+    insert = "".join(b.rstrip() + "\n\n" for b in
+                     list(shape_blocks.values()) + list(comp_blocks.values()))
+    idx = src.find("[Circuit]")
+    if idx < 0:
+        return src
+    return src[:idx] + insert + src[idx:]
+
+
 def _strip_template_junk(text: str) -> str:
     """Remove decorative [Object] (rectangles/title block) and
     [Grid Text] blocks inherited from the template file."""
@@ -290,7 +367,12 @@ def _set_limits(text: str, analysis: str, values: dict[str, str]) -> str:
     def repl_section(m: re.Match) -> str:
         body = m.group(1)
         for key, value in values.items():
-            body = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={value}", body, flags=re.M)
+            if re.search(rf"^{re.escape(key)}=.*$", body, flags=re.M):
+                body = re.sub(rf"^{re.escape(key)}=.*$", f"{key}={value}", body, flags=re.M)
+            else:
+                # Templates often carry only a subset (e.g. DynamicDC
+                # has just PlaceText); add the missing keys.
+                body = body.rstrip("\n") + f"\n{key}={value}\n"
         return body
     pattern = re.compile(
         r"(\[Limits\]\nAnalysis=" + re.escape(analysis) + r"\n.*?)(?=\n\[|\Z)", re.S
@@ -318,7 +400,7 @@ def build_schematic(
     template = _find_template(install, needed)
     if template is None:
         raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
-    src = template.read_text(errors="ignore")
+    src = _inject_missing_defs(template.read_text(errors="ignore"), needed, install)
     start = re.search(r"\n\[(Comp|Wire)\]\n", src[src.find("[Circuit]"):])
     if not start:
         raise RuntimeError(f"template {template} has no component section")
@@ -433,8 +515,9 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             )
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
+            fmax, fmin = _norm_freq_value(lim.get("fmax", "100k")), _norm_freq_value(lim.get("fmin", 1))
             out = _set_limits(out, "AC", {
-                "FRange": f"{lim.get('fmax', '100k')},{lim.get('fmin', 1)}",
+                "FRange": f"{fmax},{fmin}",
                 "NPts": str(lim.get("npts", 101)),
                 "Sweep type": str(lim.get("sweep", "Log")),
                 "Temp": str(lim.get("temp", 27)),
@@ -442,17 +525,25 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             out = _set_waveforms(
                 out, "AC", "F",
                 lim.get("waveforms") or [f"v({plot_part})"],
+                xrng=f"{fmax},{fmin}",
             )
         if "dc" in analysis_limits:
             lim = analysis_limits["dc"]
-            out = _set_limits(out, "DC", {
+            dc_values: dict[str, str] = {
                 "I1Range": f"{lim.get('stop', 5)},{lim.get('start', 0)},{lim.get('step', 1)}",
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
-            })
+            }
+            # Without a sweep variable the batch run fails with
+            # "Error Source not found. For Limit Field: Variable 1 Name".
+            source = lim.get("source") or lim.get("variable1") or lim.get("var")
+            if source:
+                dc_values["I1"] = str(source)
+            out = _set_limits(out, "DC", dc_values)
             out = _set_waveforms(
                 out, "DC", "DCINPUT1",
                 lim.get("waveforms") or [f"v({plot_part})"],
+                xrng=f"{lim.get('stop', 5)},{lim.get('start', 0)}",
             )
         if "dynamicac" in analysis_limits:
             lim = analysis_limits["dynamicac"]
@@ -515,7 +606,7 @@ def build_schematic_free(
     template = _find_template(install, needed)
     if template is None:
         raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
-    src = template.read_text(errors="ignore")
+    src = _inject_missing_defs(template.read_text(errors="ignore"), needed, install)
     start = re.search(r"\n\[(Comp|Wire)\]\n", src[src.find("[Circuit]"):])
     if not start:
         raise RuntimeError(f"template {template} has no component section")
@@ -536,10 +627,30 @@ def build_schematic_free(
             attrs.append(("MODEL", item["model"]))
         if item.get("package"):
             attrs.append(("PACKAGE", item["package"]))
-        if item.get("digital"):
-            attrs.extend(_digital_attrs(item))
-        attrs.extend(_extra_attrs(item))
-        attrs.extend(item.get("attrs") or [])
+        extra = list(item.get("attrs") or [])
+        if item.get("name") == "DClock":
+            # DClock is a Macro (Definition=Macro, Shape=StimClock):
+            # it needs FILE=DClock and Param:ZEROWIDTH/ONEWIDTH, not the
+            # plain digital attribute set.  Without FILE the batch run
+            # fails with "Pin 'Out' not defined. Part: <part>".
+            params = dict(item.get("params") or {})
+            for key in ("zerowidth", "onewidth"):
+                if item.get(key):
+                    params[key.upper()] = str(item[key])
+            for k, v in list(extra):
+                if k.upper() in ("ZEROWIDTH", "ONEWIDTH"):
+                    params[k.upper()] = v
+                    extra.remove((k, v))
+            if not item.get("file") and not item.get("model"):
+                attrs.append(("FILE", "DClock"))
+            for k, v in params.items():
+                attrs.append((f"Param:{k}", str(v)))
+            attrs.extend(_extra_attrs({**item, "params": {}}))
+        else:
+            if item.get("digital"):
+                attrs.extend(_digital_attrs(item))
+            attrs.extend(_extra_attrs(item))
+        attrs.extend(extra)
         parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
     for a, b in wires:
         parts += _wire(a, b)

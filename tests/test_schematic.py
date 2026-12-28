@@ -35,6 +35,46 @@ def test_build_rc_schematic():
     assert "[Grid Text]" not in text
 
 
+def test_set_limits_adds_missing_keys_and_dc_source():
+    text = "[Limits]\nAnalysis=DynamicDC\nPlaceText=True\n\n[Limits]\nAnalysis=DC\nI1Range=1,0,1\nI1=NONE\nNPts=2\n"
+    text = schematic._set_limits(text, "DynamicDC", {"Temp": "27", "SliderPer": "10"})
+    assert "Temp=27" in text and "SliderPer=10" in text
+    text = schematic._set_limits(text, "DC", {"I1": "V1"})
+    assert "I1=V1" in text
+
+
+def test_inject_missing_defs(tmp_path):
+    from microcap_mcp.config import MicroCapInstall
+    donor = tmp_path / "donor.cir"
+    donor.write_text(
+        "[shapedef]\nName=Nand.root\nLine=0,0,8,0\n\n"
+        "[shapedef]\nName=Nand2\nRoot=\"Nand.root\",0,-4,0\n\n"
+        "[compdef]\nName=Nand2\nShape=Nand2\nPin=\"Out\",6,1,-9,-1\n\n[Circuit]\n",
+        encoding="utf-8")
+    inst = MicroCapInstall(data_dir=tmp_path)
+    out = schematic._inject_missing_defs("[Main]\n[Circuit]\n", ["Nand2"], inst)
+    assert "[compdef]\nName=Nand2" in out
+    assert "[shapedef]\nName=Nand.root" in out
+    assert out.index("[compdef]") < out.index("[Circuit]")
+
+
+def test_dclock_is_macro_with_param_attrs():
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    result = schematic.build_schematic_free(
+        inst, "dclock",
+        components=[{"name": "DClock", "part": "X1", "px": (200, 200), "rot": 0,
+                     "digital": True, "zerowidth": "50m", "onewidth": "50m"}],
+        wires=[],
+    )
+    text = result["text"]
+    assert "V=DClock" in text
+    assert "ON=11,11,Param:ZEROWIDTH\nV=50m" in text or "Param:ZEROWIDTH" in text
+    assert "Param:ONEWIDTH" in text
+    assert "TIMING MODEL" not in text.split("Name=DClock")[1].split("[Comp]")[0]
+
+
 def test_build_schematic_free_rotated():
     inst = detect_install()
     if not inst.found or not inst.data_dir:

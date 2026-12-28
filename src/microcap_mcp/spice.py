@@ -88,13 +88,17 @@ def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, pa
     if st == "AC":
         return f"{part} {' '.join(nodes)} AC {params.get('ac', params.get('value', value or '1'))}"
     if st == "SIN":
-        return (
+        line = (
             f"{part} {' '.join(nodes)} SIN({params.get('voff', 0)} "
             f"{params.get('va', params.get('value', 1))} {params.get('freq', 1000)}"
             + (f" {params.get('phase', 0)}" if "phase" in params else "")
             + (f" {params.get('damp', 0)}" if "damp" in params else "")
             + ")"
         )
+        # AC analyses need an AC component, otherwise V(OUT) is 0.
+        if params.get("ac") is not None:
+            line += f" AC {params['ac']}"
+        return line
     if st == "PULSE":
         return (
             f"{part} {' '.join(nodes)} PULSE({params.get('v1', 0)} {params.get('v2', 1)} "
@@ -120,6 +124,13 @@ def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, pa
     raise ValueError(f"{part}: unsupported source type {stype}")
 
 
+def _norm_freq(value) -> str:
+    """Micro-Cap rejects a bare ``M`` frequency suffix; use ``Meg``."""
+    s = str(value)
+    m = re.match(r"^([+-]?[\d.]+)[Mm]$", s)
+    return f"{m.group(1)}Meg" if m else s
+
+
 def _fmt_num(x) -> str:
     if isinstance(x, float) and x.is_integer():
         return str(int(x))
@@ -143,16 +154,24 @@ def analysis_to_directives(analysis: dict) -> list[str]:
         out.append(line)
     elif kind == "ac":
         sweep = (analysis.get("sweep") or "LIN").upper()
-        out.append(f".AC {sweep} {analysis.get('npts', 101)} {analysis.get('fmin', 1)} {analysis.get('fmax', '100k')}")
+        if sweep == "LOG":  # Micro-Cap only accepts DEC/OCT/LIN
+            sweep = "DEC"
+        out.append(f".AC {sweep} {analysis.get('npts', 101)} "
+                   f"{_norm_freq(analysis.get('fmin', 1))} {_norm_freq(analysis.get('fmax', '100k'))}")
     elif kind == "dc":
         sweep = (analysis.get("sweep") or "LIN").upper()
         var = analysis.get("var", "V1")
         if sweep == "LIST":
-            vals = " ".join(_fmt_num(v) for v in analysis.get("values", []))
+            if not analysis.get("values"):
+                raise ValueError("dc LIST sweep needs a non-empty 'values' list")
+            vals = " ".join(_fmt_num(v) for v in analysis["values"])
             out.append(f".DC {var} LIST {vals}")
         elif sweep in ("DEC", "OCT"):
             out.append(f".DC {sweep} {var} {analysis.get('start', 0)} {analysis.get('stop', 1)} {analysis.get('points', 10)}")
         else:
+            if str(analysis.get("start", 0)) == str(analysis.get("stop", 1)):
+                raise ValueError("dc LIN sweep with start == stop produces zero "
+                                 "points; use sweep LIST for a single point")
             out.append(f".DC {var} {analysis.get('start', 0)} {analysis.get('stop', 1)} {analysis.get('step', 0.1)}")
         if analysis.get("var2"):
             # second sweep appended as a second .DC line is not valid SPICE;
