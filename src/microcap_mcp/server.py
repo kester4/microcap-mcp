@@ -190,7 +190,11 @@ def microcap_create_schematic(
     Source, Switch (chain uses the output pair; control pins float).
     The first item should be a source; its origin pin is grounded
     automatically.  shunts are placed below the chain, grounded via
-    their far pin.  analysis_limits: {"transient":
+    their far pin.  model_lines: only custom models (e.g. SIN sources,
+    $GENERIC).  .MODEL lines for library parts (2N2222, LF155A, ...)
+    are dropped automatically — Micro-Cap resolves those from the
+    binary .lbr libraries, and inlining a text .lib definition would
+    override it with different parameters.  analysis_limits: {"transient":
     {"tstop": "10m", "npts": 51}, "ac": {"fmin": 1, "fmax": "100k",
     "npts": 101}} — transient/ac/dc entries may carry "waveforms":
     a list of expressions for multi-curve plots.  "dynamicac" /
@@ -210,7 +214,8 @@ def microcap_create_schematic(
     dest = safe_output_path(filename)
     dest.write_text(result["text"], encoding="utf-8")
     return {"ok": True, "path": str(dest), "template": result["template"],
-            "chain": chain, "shunts": shunts or []}
+            "chain": chain, "shunts": shunts or [],
+            "dropped_model_lines": result.get("dropped_model_lines", [])}
 
 
 @mcp.tool()
@@ -250,7 +255,10 @@ def microcap_create_schematic_free(
     TLine uses "model" + "pcb"; K uses "inductors" + "coupling".
     VofV/IofV/LF*/Z* are 4-pin (output pair at +48 px, input pair
     at the origin, pairs 48 px apart vertically) — use
-    microcap_component_pins for their wire endpoints.  analysis_limits
+    microcap_component_pins for their wire endpoints.  model_lines:
+    only custom models; .MODEL lines for library parts are dropped
+    automatically in favour of the binary .lbr definitions (see
+    microcap_create_schematic).  analysis_limits
     transient/ac/dc may carry "waveforms": a list of expressions
     plotted as separate curves, e.g. ["v(V1)", "v(R1)"] or
     ["v(OUT)", "ph(v(OUT))"].  A "dc" entry needs "source" (the sweep
@@ -272,7 +280,8 @@ def microcap_create_schematic_free(
     dest = safe_output_path(filename)
     dest.write_text(result["text"], encoding="utf-8")
     return {"ok": True, "path": str(dest), "template": result["template"],
-            "components": components, "wires": wire_list}
+            "components": components, "wires": wire_list,
+            "dropped_model_lines": result.get("dropped_model_lines", [])}
 
 
 @mcp.tool()

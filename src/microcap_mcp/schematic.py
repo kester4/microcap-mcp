@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import cirfile
+from . import catalog, cirfile
 from .config import MicroCapInstall
 
 # schematic name -> (attribute key, SPICE kind)
@@ -150,11 +150,20 @@ def _digital_attrs(item: dict) -> list[tuple[str, str]]:
 
 
 def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | None:
-    """Find a V12 .cir in DATA whose compdefs cover the needed names."""
+    """Find a V12 .cir in DATA whose compdefs cover the needed names.
+
+    Templates with embedded macro sections (``Type=Macro``) are
+    deprioritized: build_* replaces everything from the first
+    ``[Comp]`` to ``[Schematic]``, which would delete the macro
+    definition sections (e.g. BASEBAND's Section=1 DClock Stim1 +
+    pin label), orphaning macro instances with
+    ``Error Pin 'Out' not defined``.  Hand-built files use a single
+    Main section and load macros from LIBRARY/*.mac at runtime.
+    """
     if not install.data_dir:
         return None
     best: Path | None = None
-    best_score = -1
+    best_key: tuple[int, int] | None = None
     for p in install.data_dir.rglob("*.cir"):
         try:
             text = p.read_text(errors="ignore")
@@ -164,9 +173,11 @@ def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | 
             continue
         have = set(re.findall(r"\[compdef\]\nName=([^\n]+)", text))
         score = len(set(needed_names) & have)
-        if score > best_score:
-            best, best_score = p, score
-        if score == len(set(needed_names)):
+        # Prefer full coverage, then single-section templates.
+        key = (score, 0 if "Type=Macro" in text else 1)
+        if best_key is None or key > best_key:
+            best, best_key = p, key
+        if score == len(set(needed_names)) and "Type=Macro" not in text:
             return p
     return best
 
@@ -246,6 +257,28 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
     if idx < 0:
         return src
     return src[:idx] + insert + src[idx:]
+
+
+def _filter_binary_models(model_lines: list[str] | None,
+                          install: MicroCapInstall) -> tuple[list[str] | None, list[str]]:
+    """Drop .MODEL lines whose name lives in a binary (.lbr) library.
+
+    In a .cir, a MODEL attribute alone resolves against the binary
+    libraries (e.g. 2N2222, LF155A).  Inlining a .MODEL copied from a
+    text .lib (e.g. cs.lib 2N2222, IS=2.2f) overrides it with
+    different parameters.  Custom models (SIN sources, $GENERIC)
+    are kept.
+    """
+    if not model_lines:
+        return model_lines, []
+    kept, dropped = [], []
+    for line in model_lines:
+        m = re.match(r"\s*\.MODEL\s+(\S+)", line, re.I)
+        if m and catalog.model_in_binary_library(install, m.group(1)):
+            dropped.append(line)
+        else:
+            kept.append(line)
+    return (kept or None), dropped
 
 
 def _strip_template_junk(text: str) -> str:
@@ -463,8 +496,10 @@ def build_schematic(
     out = src[:start] + parts + src[end:]
     last_part = chain[-1]["part"] if chain else "R1"
     out = _strip_template_junk(out)
+    model_lines, dropped = _filter_binary_models(model_lines, install)
     out = _finish(out, analysis_limits, model_lines, last_part, stepping)
-    return {"text": out, "template": str(template), "chain": chain, "shunts": shunts or []}
+    return {"text": out, "template": str(template), "chain": chain,
+            "shunts": shunts or [], "dropped_model_lines": dropped}
 
 
 def _normalize_page_colors(text: str) -> str:
@@ -656,5 +691,7 @@ def build_schematic_free(
         parts += _wire(a, b)
     out = src[:start] + parts + src[end:]
     out = _strip_template_junk(out)
+    model_lines, dropped = _filter_binary_models(model_lines, install)
     out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
-    return {"text": out, "template": str(template), "components": components, "wires": wires}
+    return {"text": out, "template": str(template), "components": components,
+            "wires": wires, "dropped_model_lines": dropped}

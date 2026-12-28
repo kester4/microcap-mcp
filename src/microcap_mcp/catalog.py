@@ -74,6 +74,28 @@ def _definition_block(lines: list[str], start: int) -> str:
     return " ".join(parts)
 
 
+def model_in_binary_library(install: MicroCapInstall, name: str) -> bool:
+    """True if *name* appears in any binary (.lbr) library.
+
+    Binary libraries hold the parameter sets Micro-Cap resolves when a
+    .cir component carries only a MODEL attribute.  Inlining a .MODEL
+    line from a text .lib overrides that definition, so builders drop
+    such lines for names found here.
+    """
+    if not install.library_dir or not name:
+        return False
+    needle = name.encode()
+    needle_upper = name.upper().encode()
+    for p in install.library_dir.glob("*.lbr"):
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        if needle in data or needle_upper in data.upper():
+            return True
+    return False
+
+
 def search_models(install: MicroCapInstall, query: str, limit: int = 20) -> list[dict]:
     """Search library files for a .MODEL/.SUBCKT definition by name.
 

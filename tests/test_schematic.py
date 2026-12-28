@@ -75,6 +75,46 @@ def test_dclock_is_macro_with_param_attrs():
     assert "TIMING MODEL" not in text.split("Name=DClock")[1].split("[Comp]")[0]
 
 
+def test_filter_binary_models_drops_library_definitions(tmp_path):
+    from microcap_mcp.config import MicroCapInstall
+    (tmp_path / "on_semi.lbr").write_bytes(b"\x00\x01 2N2222 \x00 LF155A")
+    inst = MicroCapInstall(library_dir=tmp_path)
+    kept, dropped = schematic._filter_binary_models(
+        [".MODEL 2N2222 NPN (IS=2.20f)",
+         ".MODEL V16SIN SIN (A=70 F=50)",
+         ".MODEL $GENERIC D (BV=500)"], inst)
+    assert kept == [".MODEL V16SIN SIN (A=70 F=50)", ".MODEL $GENERIC D (BV=500)"]
+    assert dropped == [".MODEL 2N2222 NPN (IS=2.20f)"]
+
+
+def test_dclock_template_has_no_embedded_macro_sections():
+    # Regression: templates with embedded Type=Macro sections (e.g.
+    # BASEBAND's Section=1 DClock definition) lose the macro
+    # definition when the component region is replaced, causing
+    # "Error Pin 'Out' not defined".  The builder must pick a
+    # single-section template and inject the DClock compdef instead.
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    result = schematic.build_schematic_free(
+        inst, "dclock with load",
+        components=[
+            {"name": "DClock", "part": "X1", "px": (200, 200), "rot": 0,
+             "zerowidth": "50m", "onewidth": "50m"},
+            {"name": "Resistor", "part": "R1", "px": (400, 200), "rot": 0, "value": "1k"},
+            {"name": "Ground", "px": (448, 248), "rot": 0},
+        ],
+        wires=[((272, 200), (400, 200)), ((448, 200), (448, 248))],
+        analysis_limits={"transient": {"tstop": "150m", "npts": 51, "waveforms": ["v(R1)"]}},
+    )
+    text = result["text"]
+    assert "Type=Macro" not in text
+    assert "[compdef]\nName=DClock" in text
+    assert "Pin=\"Out\",d,9,0" in text
+    assert "V=DClock" in text
+    assert "Param:ZEROWIDTH" in text
+
+
 def test_build_schematic_free_rotated():
     inst = detect_install()
     if not inst.found or not inst.data_dir:
