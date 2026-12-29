@@ -234,23 +234,34 @@ def test_set_view_sets_scale3_and_sb():
 
 def test_view_for_bbox_fits_star_at_full_hd():
     # Star bbox from the session-92792442 layout.  Drawing area
-    # 1637x624 at 1920x1080: only Scale 3=4/3 (k=0.9375) covers
-    # the 690x590 bbox; non-ladder values are ignored by the GUI.
-    scale3, sb = schematic._view_for_bbox((220, 190, 910, 780), (1920, 1080))
+    # 1637x624 at 1920x1080 / 125%: only Scale 3=4/3 (k=0.9375)
+    # covers the 690x590 bbox; non-ladder values are ignored.
+    scale3, sb = schematic._view_for_bbox((220, 190, 910, 780), (1920, 1080),
+                                          dpi_scale=1.25)
     assert scale3 == 4 / 3
     assert sb == (0, 152)
     # Same layout on a bigger screen fits at a smaller Scale 3 (zoomed in).
-    scale3_big, _ = schematic._view_for_bbox((220, 190, 910, 780), (2560, 1440))
+    scale3_big, _ = schematic._view_for_bbox((220, 190, 910, 780), (2560, 1440),
+                                             dpi_scale=1.25)
     assert scale3_big < scale3
     # Non-ladder explicit scales snap down.
     snapped, _ = schematic._view_for_bbox((220, 190, 910, 780), (1920, 1080),
-                                          scale3=1.5)
+                                          scale3=1.5, dpi_scale=1.25)
     assert snapped == 4 / 3
+
+
+def test_view_for_bbox_fits_star_at_full_hd_100pct():
+    # Same screen at 100% scale: k = 1.0/Scale 3 and chrome
+    # offsets shrink 1.25x, so Scale 3=1.0 already fits.
+    scale3, sb = schematic._view_for_bbox((220, 190, 910, 780), (1920, 1080),
+                                          dpi_scale=1.0)
+    assert scale3 == 1.0
+    assert sb == (0, 127)
 
 
 def test_view_for_bbox_explicit_scale_centres_pan():
     scale3, sb = schematic._view_for_bbox((500, 500, 700, 600), (1920, 1080),
-                                          scale3=1.0)
+                                          scale3=1.0, dpi_scale=1.25)
     assert scale3 == 1.0
     # k = 1.25 px/unit: visible rect 1309.6x499.2; x0 clamps to 0.
     assert sb == (0, 300)

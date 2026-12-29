@@ -802,14 +802,16 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
 
 
 # The GUI view on open is controlled by [Page] Index=0 "Scale 3"
-# (zoom; screen px per schematic unit = _VIEW_K / Scale 3, measured
-# from wire positions at 1920x1080) and "SB 3=x,y" (the schematic
+# (zoom; screen px per schematic unit = dpi_scale / Scale 3,
+# measured from wire positions) and "SB 3=x,y" (the schematic
 # coords at the drawing area's top-left corner; absent means (0,0)).
 # [Schematic] Scale does not affect the view.  Only ladder values of
 # Scale 3 are honoured on load (other values fall back to 1.0), so
 # fits and explicit scales are snapped down to the ladder.
-_VIEW_K = 1.25
+# dpi_scale = system DPI / 96 (1.0 at 100%, 1.25 at 125%): both the
+# px-per-unit factor and the chrome offsets scale with it.
 ZOOM_LADDER = (0.25, 1 / 3, 0.5, 2 / 3, 1.0, 4 / 3, 2.0, 3.0)
+_CHROME_REF = 1.25  # dpi_scale at which chrome offsets were measured
 
 
 def _set_view(text: str, scale3: float, sb: tuple[int, int]) -> str:
@@ -851,6 +853,18 @@ def _screen_size() -> tuple[int, int]:
     return (2560, 1440)
 
 
+def _dpi_scale() -> float:
+    """System display scale factor (DPI / 96); fallback 1.25."""
+    try:
+        import ctypes
+        dpi = int(ctypes.windll.user32.GetDpiForSystem())
+        if dpi:
+            return dpi / 96.0
+    except Exception:  # noqa: BLE001 - non-Windows / no display
+        pass
+    return _CHROME_REF
+
+
 def _layout_bbox(components: list[dict],
                  wires: list[tuple[tuple[int, int], tuple[int, int]]],
                  annotations: list[dict] | None) -> tuple[int, int, int, int] | None:
@@ -875,25 +889,31 @@ def _layout_bbox(components: list[dict],
 
 def _view_for_bbox(bbox: tuple[int, int, int, int],
                    screen: tuple[int, int],
-                   scale3: float | None = None) -> tuple[float, tuple[int, int]]:
+                   scale3: float | None = None,
+                   dpi_scale: float | None = None) -> tuple[float, tuple[int, int]]:
     """(Scale 3, SB 3) that shows the bbox in the drawing area.
 
-    Drawing area measured at 1920x1080 maximized: x 253..1890,
-    y 214..838, i.e. screen minus 283 px horizontally and 456 px
-    vertically.  The zoom is snapped down to ZOOM_LADDER (the only
-    values the GUI honours) so the whole bbox stays visible; an
-    explicit scale3 is snapped down the same way.  The pan centres
-    the bbox in the visible schematic rect, clamped to >= 0.
+    Drawing area measured maximized at 1920x1080 / 125%: origin
+    (253, 214), size 1637x624 (screen minus 283 / 456 px).  Both
+    the px-per-unit factor and the chrome offsets scale with
+    dpi_scale (1.0 at 100%, 1.25 at 125%).  The zoom is snapped
+    down to ZOOM_LADDER (the only values the GUI honours) so the
+    whole bbox stays visible; an explicit scale3 is snapped down
+    the same way.  The pan centres the bbox in the visible
+    schematic rect, clamped to >= 0.
     """
+    if dpi_scale is None:
+        dpi_scale = _dpi_scale()
     min_x, min_y, max_x, max_y = bbox
     width, height = max_x - min_x, max_y - min_y
-    draw_w, draw_h = screen[0] - 283, screen[1] - 456
+    chrome = dpi_scale / _CHROME_REF
+    draw_w, draw_h = screen[0] - 283 * chrome, screen[1] - 456 * chrome
     if scale3 is None:
         # Smallest ladder step whose visible rect covers the bbox.
         scale3 = ZOOM_LADDER[-1]
         for step in ZOOM_LADDER:
-            visible_w = draw_w / (_VIEW_K / step)
-            visible_h = draw_h / (_VIEW_K / step)
+            visible_w = draw_w / (dpi_scale / step)
+            visible_h = draw_h / (dpi_scale / step)
             if visible_w >= width and visible_h >= height:
                 scale3 = step
                 break
@@ -903,7 +923,7 @@ def _view_for_bbox(bbox: tuple[int, int, int, int],
             if step <= scale3:
                 snapped = step
         scale3 = snapped
-    k = _VIEW_K / scale3
+    k = dpi_scale / scale3
     x0 = min_x - (draw_w / k - width) / 2
     y0 = min_y - (draw_h / k - height) / 2
     return scale3, (max(0, int(round(x0))), max(0, int(round(y0))))
