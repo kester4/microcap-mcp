@@ -854,12 +854,20 @@ def _screen_size() -> tuple[int, int]:
 
 
 def _dpi_scale() -> float:
-    """System display scale factor (DPI / 96); fallback 1.25."""
+    """System display scale factor (physical / logical size).
+
+    GetDpiForSystem / GetDpiForMonitor report 96 on this machine
+    even at 125% scale, so use the ratio of the physical mode
+    (EnumDisplaySettingsW) to the logical size (GetSystemMetrics):
+    2560/2048 = 1.25 at 125%, 1920/1920 = 1.0 at 100%.
+    Fallback 1.25.
+    """
     try:
         import ctypes
-        dpi = int(ctypes.windll.user32.GetDpiForSystem())
-        if dpi:
-            return dpi / 96.0
+        logical = int(ctypes.windll.user32.GetSystemMetrics(0))
+        physical = _screen_size()[0]
+        if logical and physical:
+            return physical / logical
     except Exception:  # noqa: BLE001 - non-Windows / no display
         pass
     return _CHROME_REF
