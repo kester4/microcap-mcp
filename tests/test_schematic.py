@@ -104,6 +104,19 @@ def test_filter_binary_models_keeps_source_models_with_library_names(tmp_path):
     assert dropped == [".MODEL LF155A OPA (GBW=1M)"]
 
 
+def test_filter_binary_models_keeps_pul_type(tmp_path):
+    # Regression (task 16): hand-built pulse sources use model type
+    # PUL (".MODEL PULSE PUL (...)"), not PULSE; the line must be
+    # kept even though "PULSE" is a library name.
+    from microcap_mcp.config import MicroCapInstall
+    (tmp_path / "utility.lbr").write_bytes(b"\x00 PULSE \x00")
+    inst = MicroCapInstall(library_dir=tmp_path)
+    kept, dropped = schematic._filter_binary_models(
+        [".MODEL PULSE PUL (P1=1m P2=1.1m P3=1.12m P4=1.23m P5=5 VONE=33)"], inst)
+    assert kept == [".MODEL PULSE PUL (P1=1m P2=1.1m P3=1.12m P4=1.23m P5=5 VONE=33)"]
+    assert dropped == []
+
+
 def test_finish_tmax_alias():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"

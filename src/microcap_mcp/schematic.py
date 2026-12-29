@@ -355,7 +355,7 @@ def _is_source_model_line(line: str) -> bool:
     copy would override the binary library's parameters.
     """
     return bool(re.match(
-        r"\s*\.MODEL\s+\S+(?:\s+AKO:\S+)?\s+(?:SIN|PULSE)\b", line, re.I))
+        r"\s*\.MODEL\s+\S+(?:\s+AKO:\S+)?\s+(?:SIN|PULSE|PUL)\b", line, re.I))
 
 
 def _filter_binary_models(model_lines: list[str] | None,
