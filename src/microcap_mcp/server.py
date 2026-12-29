@@ -298,8 +298,8 @@ def microcap_create_schematic_free(
     writes FILE=DClock + Param:ZEROWIDTH/ONEWIDTH automatically.
     Switch
     is 4-pin (Plus/Minus Output + Plus/Minus Input, VALUE like
-    "V, 32.99, 33"); a Voltage Source accepts a full VALUE string,
-    e.g. "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 120" for a phase-shifted
+    "V, 0, 1"); a Voltage Source accepts a full VALUE string,
+    e.g. "DC 0 AC 10 0 Sin 0 5 50 0 0 120" for a phase-shifted
     three-phase source.  Dependent sources (VofV, IofV, EVOFV, ...)
     take "value" as the gain; function sources (NFV, NFI, NTVofV)
     as the expression/table; Laplace sources (LFVofV, ...) use
@@ -312,7 +312,7 @@ def microcap_create_schematic_free(
     custom models; device .MODEL lines for library parts (2N2222,
     LF155A) are dropped in favour of the binary .lbr definitions,
     but SIN/PULSE source models are always kept, including library
-    names like 60HZ, so ".MODEL 60HZ SIN (A=100m F=600)" overrides
+    names like 60HZ, so ".MODEL MYHZ SIN (A=1 F=50)" overrides
     the library default.  analysis_limits
     transient may also carry "tstart" (default 0) and "tstep";
     transient/ac/dc may carry "waveforms": a list of expressions
