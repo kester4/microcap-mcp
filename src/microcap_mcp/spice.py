@@ -34,9 +34,11 @@ class Component:
         if self.kind == "resistor":
             return _two_terminal(self.part, "R", self.nodes, self.value)
         if self.kind == "capacitor":
-            return _two_terminal(self.part, "C", self.nodes, self.value)
+            return _two_terminal(self.part, "C", self.nodes, self.value,
+                                 ic=_initial_condition(self.params))
         if self.kind == "inductor":
-            return _two_terminal(self.part, "L", self.nodes, self.value)
+            return _two_terminal(self.part, "L", self.nodes, self.value,
+                                 ic=_initial_condition(self.params))
         if self.kind == "diode":
             _require(self.nodes, 2, self.part)
             extra = _params_suffix(self.params)
@@ -67,9 +69,21 @@ def _require(nodes: list[str], n: int, part: str) -> None:
         raise ValueError(f"{part}: expected {n} nodes, got {len(nodes)}")
 
 
-def _two_terminal(part: str, letter: str, nodes: list[str], value: str | None) -> str:
+def _initial_condition(params: dict) -> str | None:
+    """IC value from params (aliases ic/initial/ic_value), if given."""
+    for key in ("ic", "initial", "ic_value"):
+        if key in params and params[key] is not None:
+            return str(params[key])
+    return None
+
+
+def _two_terminal(part: str, letter: str, nodes: list[str], value: str | None,
+                  ic: str | None = None) -> str:
     _require(nodes, 2, part)
-    return f"{part} {' '.join(nodes)} {value or ''}".rstrip()
+    line = f"{part} {' '.join(nodes)} {value or ''}".rstrip()
+    if ic is not None and "IC=" not in line.upper():
+        line += f" IC={ic}"
+    return line
 
 
 def _params_suffix(params: dict) -> str:

@@ -54,13 +54,32 @@ def _normalize_wires(wires: list | None) -> list[tuple[tuple[int, int], tuple[in
     return out
 
 
+_COMPONENT_KEYS = {"kind", "part", "nodes", "value", "model",
+                   "source_type", "params", "raw", "ic"}
+_IC_ALIASES = {"ic", "initial", "ic_value"}
+
+
 def _component_from_dict(d: dict) -> Component:
-    params = d.get("params", {})
+    unknown = sorted(set(d) - _COMPONENT_KEYS)
+    if unknown:
+        raise ValueError(
+            f"component {d.get('part', '?')}: unknown keys {unknown}; "
+            f"accepted: {sorted(_COMPONENT_KEYS)} (initial conditions "
+            "go in params: {'ic': 33} for capacitors/inductors)")
+    params = dict(d.get("params", {}))
     if not isinstance(params, dict):
         raise ValueError(
             f"component {d.get('part', '?')}: params must be a dict, "
             f"got {type(params).__name__} (e.g. {params!r}); use "
             '{"voff": 0, "va": 66, "freq": 50} for SIN sources')
+    # Top-level ic/initial/ic_value become params.ic (C/L only).
+    for alias in _IC_ALIASES:
+        if alias in d and d[alias] is not None:
+            params.setdefault("ic", d[alias])
+    if set(params) - {"ic", "initial", "ic_value"} == set() and params and d.get("kind") not in ("capacitor", "inductor"):
+        raise ValueError(
+            f"component {d.get('part', '?')}: initial conditions are "
+            "only for capacitors/inductors")
     return Component(
         kind=d.get("kind", "raw"),
         part=d.get("part", ""),
@@ -381,10 +400,16 @@ def microcap_create_schematic_free(
         return {"ok": False, "error": str(exc)}
     dest = safe_output_path(filename)
     dest.write_text(result["text"], encoding="utf-8")
+    warnings = list(result.get("warnings", []))
+    if any(isinstance(c, dict) and c.get("name") == "Switch" for c in components or []):
+        warnings.append("Switch is 4-pin: its control (input) pins must be "
+                        "wired to a control source and VALUE set like "
+                        '"V, 0, 1" (control threshold); with floating '
+                        "control pins the switch never conducts in batch runs")
     return {"ok": True, "path": str(dest), "template": result["template"],
             "components": components, "wires": wire_list,
             "dropped_model_lines": result.get("dropped_model_lines", []),
-            "warnings": result.get("warnings", [])}
+            "warnings": warnings}
 
 
 @mcp.tool()
@@ -521,7 +546,7 @@ def microcap_edit_component_value(path: str, part: str, key: str, value: str,
     if not changed:
         return {"ok": False, "error": f"component {part} not found in {path}"}
     dest = safe_output_path(output_path) if output_path else safe_output_path(f"{p.stem}_edited.cir")
-    dest.write_text(new_text, encoding="utf-8")
+    dest.write_text(new_text, encoding="utf-8", newline="\n")
     return {"ok": True, "path": str(dest), "part": part, "key": key, "value": value}
 
 
@@ -541,7 +566,8 @@ def microcap_run_analysis(
 
     analyses: transient, ac, dc, hd, id, stability, wc.
     defs: [{"name": "IND", "value": "1"}] for .DEFINE substitution.
-    nof: numeric-output base name (Micro-Cap adds .TNO/.ANO/.DNO).
+    nof: accepted for compatibility but ignored by Micro-Cap —
+    numeric output is always named after the circuit stem.
     wc requires wc_output (an expression, e.g. "v(OUT)").
     Returns the batch log summary and parsed numeric output.
     """
@@ -727,7 +753,7 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
         except ValueError:
             pass
         dest = safe_output_path(f"{p.stem}_{kind}.ckt", subdir=subdir)
-        dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+        dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii", newline="")
         inst = _install()
         result = runner.run_batch(inst, dest, [kind], nof=nof)
         if kind == "dc" and str(params.get("sweep", "")).upper() == "LIST" \

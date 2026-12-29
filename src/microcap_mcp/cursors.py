@@ -101,14 +101,25 @@ def local_extrema(table: dict, column: str | int, kind: str = "peak",
     col = _column_index(table, column)
     rows = _require_rows(table, col, x_min, x_max)
     out = []
-    for k in range(1, len(rows) - 1):
-        prev_y, y, next_y = rows[k - 1][2], rows[k][2], rows[k + 1][2]
-        if kind == "peak" and y > prev_y and y >= next_y:
-            if prominence == 0 or y - max(prev_y, next_y) > prominence:
-                out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
-        elif kind == "valley" and y < prev_y and y <= next_y:
-            if prominence == 0 or min(prev_y, next_y) - y > prominence:
-                out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
+    # Scan runs of equal values: a flat top is one extremum (first
+    # index), and prominence is measured against the neighbours
+    # *outside* the run — otherwise a rounded plateau peak is
+    # dropped as soon as prominence > 0.
+    k = 1
+    while k < len(rows) - 1:
+        y = rows[k][2]
+        j = k
+        while j + 1 < len(rows) and rows[j + 1][2] == y:
+            j += 1
+        if j < len(rows) - 1:
+            prev_y, next_y = rows[k - 1][2], rows[j + 1][2]
+            if kind == "peak" and y > prev_y and y > next_y:
+                if prominence == 0 or y - max(prev_y, next_y) > prominence:
+                    out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
+            elif kind == "valley" and y < prev_y and y < next_y:
+                if prominence == 0 or min(prev_y, next_y) - y > prominence:
+                    out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
+        k = j + 1
     return out
 
 

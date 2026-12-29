@@ -179,7 +179,10 @@ def set_component_attribute(text: str, part: str, key: str, value: str) -> tuple
         out.append(f"[{name}]")
         out.extend(lines)
         i += 1
-    return "\r\n".join(out) + "\r\n", changed
+    # LF only: callers write with newline translation, and a second
+    # \r\n translation would produce \r\r\n (blank line per line),
+    # which Micro-Cap rejects.
+    return "\n".join(out) + "\n", changed
 
 
 def append_component(text: str, comp: dict) -> str:

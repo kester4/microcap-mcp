@@ -93,6 +93,9 @@ def test_edit_existing_attr():
     assert changed
     assert "V=4.7k" in new
     assert "V=1k" not in new
+    # LF only: a second CRLF translation on write would break the file.
+    assert "\r" not in new
+    assert parse_cir(new)["components"][0]["attrs"]["RESISTANCE"] == "4.7k"
 
 
 def test_edit_missing_component():

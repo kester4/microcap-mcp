@@ -141,6 +141,14 @@ def test_prominence_filters_rounding_wiggles():
     assert cursors.summarize(table, columns=["V"], prominence=0.1)["columns"][0]["local_peaks"][0]["x"] == 3
 
 
+def test_plateau_peak_survives_prominence():
+    # Rounded flat top: three equal samples at the peak.
+    table = {"columns": ["T", "V"], "units": [],
+             "rows": [[0, 0.0], [1, 1.0], [2, 1.0], [3, 1.0], [4, 0.0], [5, -1.0], [6, 0.0]]}
+    peaks = cursors.local_extrema(table, "V", "peak", prominence=0.5)
+    assert peaks == [{"x": 1, "y": 1.0, "index": 1}]
+
+
 def test_go_to_y_boundary_inclusive_segment():
     # Crossing at x=0.0599987, just below x_min=0.06: the segment
     # straddles the bound, so it must still be found.
