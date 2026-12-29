@@ -181,6 +181,15 @@ def test_comp_block_hides_long_source_value():
     assert "V=20\nStyle=8192" in out
 
 
+def test_comp_block_rotated_labels_stack_vertically():
+    # Regression (tasks 15/17): the +14 px step must stay vertical
+    # after rotation, not become a horizontal row ("C14u", "R1250").
+    out = schematic._comp_block("Resistor", (600, 200), 3,
+                                [("PART", "R1"), ("RESISTANCE", "250")],
+                                label_offset=(18, 6))
+    assert "ON=6,-18,PART" in out and "ON=6,-4,RESISTANCE" in out
+
+
 def test_label_offset_parsed_from_compdef():
     text = ("[compdef]\nName=JKFF\nDefinition=JKFF\n"
             "Label Offset=55,9,-29,57\nPinCnt=7\n\n"

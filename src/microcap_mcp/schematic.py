@@ -448,8 +448,12 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
     s += "\n"
     transform = ROT_TRANSFORMS.get(rot % 8, ROT_TRANSFORMS[0])
     x0, y0 = label_offset if label_offset else (0, 0)
+    # Step along the screen vertical *after* rotating the base offset:
+    # stepping pre-transform y would turn into a horizontal row for
+    # rot 1/3, making PART and value run together ("C14u").
+    bx, by = transform(x0, y0)
     for idx, (key, value) in enumerate(attrs):
-        ox, oy = transform(x0, y0 + 14 * idx)
+        ox, oy = bx, by + 14 * idx
         s += f"[Attr]\nON={ox},{oy},{key}\nV={value}\n"
         if key in _VISIBLE_ATTRS and not (
                 key == "VALUE" and name in _HIDDEN_VALUE_NAMES):
