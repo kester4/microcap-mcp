@@ -204,9 +204,9 @@ V=U1
     nets = schematic.compute_nets(parsed)
     # All three pins unconnected (listed by coordinate).
     assert nets["unconnected_pins"] == [
-        {"part": "U1", "name": "JKFF", "pin": "CLKB", "xy": [328, 360]},
-        {"part": "U1", "name": "JKFF", "pin": "PREB", "xy": [368, 312]},
-        {"part": "U1", "name": "JKFF", "pin": "CLRB", "xy": [368, 408]},
+        {"part": "U1", "name": "JKFF", "pin": "CLKB", "xy": [328, 360], "predicted_node": 3},
+        {"part": "U1", "name": "JKFF", "pin": "PREB", "xy": [368, 312], "predicted_node": 1},
+        {"part": "U1", "name": "JKFF", "pin": "CLRB", "xy": [368, 408], "predicted_node": 2},
     ]
     # With a wire joining CLKB to another component the numbering
     # must still skip the two floating pins.
