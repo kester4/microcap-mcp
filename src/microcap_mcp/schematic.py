@@ -413,8 +413,13 @@ def find_template_with_pins(install: MicroCapInstall, name: str) -> Path | None:
 # the primary value (resistance/capacitance/inductance, source VALUE,
 # transfer function).  MODEL and PACKAGE stay in the file but hidden,
 # as in hand-built .cir files (e.g. no "$GENERIC" under a diode).
+# Exception: long waveform VALUE strings (Voltage/Current Source,
+# Switch, ISource) stay hidden too — hand-built .cir files place them
+# far off or without Style=8192; only Battery's short VALUE is drawn.
 _VISIBLE_ATTRS = {"PART", "RESISTANCE", "CAPACITANCE", "INDUCTANCE",
                   "VALUE", "LAPLACE", "ZEXP", "TABLE"}
+_HIDDEN_VALUE_NAMES = {"Voltage Source", "Current Source", "Switch",
+                       "ISource"}
 
 
 def _label_offset(template_text: str, name: str) -> tuple[int, int] | None:
@@ -446,7 +451,8 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
     for idx, (key, value) in enumerate(attrs):
         ox, oy = transform(x0, y0 + 14 * idx)
         s += f"[Attr]\nON={ox},{oy},{key}\nV={value}\n"
-        if key in _VISIBLE_ATTRS:
+        if key in _VISIBLE_ATTRS and not (
+                key == "VALUE" and name in _HIDDEN_VALUE_NAMES):
             s += "Style=8192\n"
         s += "\n"
     return s

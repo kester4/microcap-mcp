@@ -155,6 +155,19 @@ def test_comp_block_label_offset_and_show_pin_text():
     assert "ON=0,0,PART" in out and "ON=0,14,RESISTANCE" in out
 
 
+def test_comp_block_hides_long_source_value():
+    # Voltage Source / Switch VALUE strings are long waveform
+    # definitions; hand-built .cir files keep them hidden.
+    out = schematic._comp_block("Voltage Source", (200, 200), 3,
+                                [("PART", "V1"),
+                                 ("VALUE", "DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 0")])
+    assert "V=V1\nStyle=8192" in out
+    assert "V=DC 0 AC 537.4 0 Sin 0 169.7 50 0 0 0\n\n" in out
+    out = schematic._comp_block("Battery", (200, 200), 3,
+                                [("PART", "V1"), ("VALUE", "20")])
+    assert "V=20\nStyle=8192" in out
+
+
 def test_label_offset_parsed_from_compdef():
     text = ("[compdef]\nName=JKFF\nDefinition=JKFF\n"
             "Label Offset=55,9,-29,57\nPinCnt=7\n\n"
