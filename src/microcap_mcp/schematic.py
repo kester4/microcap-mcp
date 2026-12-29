@@ -215,6 +215,30 @@ BUILTIN_COMPDEFS: dict[str, tuple[str, str]] = {
         "Line=-4,-8,4,-8\n"
         "Line=0,-12,0,-4\n",
     ),
+    # Or4 has no compdef in C:\MC12\DATA (only in hand-built files);
+    # verbatim copy of the hand-built [compdef]/[shapedef] blocks.
+    "Or4": (
+        "[compdef]\n"
+        "Name=Or4\n"
+        "Definition=OR\n"
+        "Shape=Or4\n"
+        "Mask=4096\n"
+        "Used=1\n"
+        "Data1=4\n"
+        "memo=4 Input Generic OR Gate\n"
+        "Label Offset=14,12,-1,14\n"
+        "PinCnt=5\n"
+        'Pin="In0",0,0,-7,-1\n'
+        'Pin="In1",0,1,-18,8\n'
+        'Pin="In2",0,3,-18,7\n'
+        'Pin="In3",0,4,-7,15\n'
+        'Pin="Out",6,2,-8,-2\n',
+        "[shapedef]\n"
+        "Name=Or4\n"
+        'Root="Bigor.root",0,-8,0\n'
+        "Line=0,0,10,0\n"
+        "Line=0,32,10,32\n",
+    ),
 }
 
 

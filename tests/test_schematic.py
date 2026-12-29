@@ -269,6 +269,20 @@ def test_pullup_builtin_compdef_injected(tmp_path):
     assert schematic.builtin_pin_positions("Resistor", (100, 200), 0) == {}
 
 
+def test_or4_builtin_compdef_injected(tmp_path):
+    # Regression (task 19): Or4 has no compdef in DATA; the builder
+    # must inject the built-in definition and report its pins.
+    from microcap_mcp.config import MicroCapInstall
+    inst = MicroCapInstall(data_dir=tmp_path)  # empty DATA: no Or4 anywhere
+    out = schematic._inject_missing_defs("[Main]\n[Circuit]\n", ["Or4"], inst)
+    assert "[compdef]\nName=Or4" in out
+    assert 'Pin="Out",6,2,-8,-2' in out
+    assert "[shapedef]\nName=Or4" in out
+    assert schematic.builtin_pin_positions("Or4", (488, 312), 0) == {
+        "In0": (488, 312), "In1": (488, 320), "In2": (488, 336),
+        "In3": (488, 344), "Out": (536, 328)}
+
+
 def test_compute_nets_unconnected_pins_consume_node_numbers():
     from microcap_mcp.cirfile import parse_cir
     # JKFF-style: PREB and CLRB unconnected (no wires), then CLKB.
