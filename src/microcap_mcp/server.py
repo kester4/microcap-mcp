@@ -280,7 +280,9 @@ def microcap_create_schematic_free(
     "value": "1k", "model": ..., "package": ...}.  Pullup has a
     single "Digital" pin at +40 px in y at rot 0 (its compdef is
     built in — DATA has none); wire to that pin, not to Px.
-    Digital items accept "mntymxdly"/"io_level".  Wires accept both
+    Digital items accept "timing_model"/"io_model" (model names,
+    defaults D0_GATE/IO_STD) and numeric "mntymxdly"/"io_level"
+    (default 0).  Wires accept both
     [[x1, y1], [x2, y2]] and flat [x1, y1, x2, y2].  Pin positions
     for any component type come from microcap_component_pins; wire
     endpoints must land exactly on pin positions, and ground-bus
@@ -308,6 +310,7 @@ def microcap_create_schematic_free(
     but SIN/PULSE source models are always kept, including library
     names like 60HZ, so ".MODEL 60HZ SIN (A=100m F=600)" overrides
     the library default.  analysis_limits
+    transient may also carry "tstart" (default 0) and "tstep";
     transient/ac/dc may carry "waveforms": a list of expressions
     plotted as separate curves, e.g. ["v(V1)", "v(R1)"] or
     ["v(OUT)", "ph(v(OUT))"], and "yrng": "max,min" plot range

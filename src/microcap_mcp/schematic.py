@@ -137,13 +137,23 @@ def pin_positions(template_text: str, name: str, px: tuple[int, int], rot: int =
             for pin, x, y in parse_compdef_pins(template_text, name)}
 
 
+def _numeric_attr(item: dict, key: str) -> str:
+    """Numeric digital attribute (e.g. MNTYMXDLY, IO_LEVEL, default 0).
+
+    Non-numeric values (a common slip: passing the timing/io model
+    name here) are meaningless to Micro-Cap, so fall back to 0.
+    """
+    value = str(item.get(key, "0"))
+    return value if re.fullmatch(r"[+-]?[\d.]+", value) else "0"
+
+
 def _digital_attrs(item: dict) -> list[tuple[str, str]]:
     """Standard digital-component attributes (as in hand-built files)."""
     return [
         ("TIMING MODEL", item.get("timing_model", "D0_GATE")),
         ("I/O MODEL", item.get("io_model", "IO_STD")),
-        ("MNTYMXDLY", str(item.get("mntymxdly", "0"))),
-        ("IO_LEVEL", str(item.get("io_level", "0"))),
+        ("MNTYMXDLY", _numeric_attr(item, "mntymxdly")),
+        ("IO_LEVEL", _numeric_attr(item, "io_level")),
         ("POWER NODE", "$G_DPWR"),
         ("GROUND NODE", "$G_DGND"),
     ]
@@ -610,6 +620,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             tstop = lim.get("tstop", lim.get("tmax", "10m"))
             out = _set_limits(out, "Transient", {
                 "TMax": str(tstop),
+                "TStart": str(lim.get("tstart", 0)),
                 "TStep": str(lim.get("tstep", 0)),
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),

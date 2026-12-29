@@ -112,6 +112,22 @@ def test_finish_tmax_alias():
     assert "TMax=150n" in out and "XRng=150n,0" in out
 
 
+def test_finish_tstart():
+    text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
+            "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
+            "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
+    out = schematic._finish(text, {"transient": {"tstop": "150m", "tstart": "0.001m"}}, None, "R1")
+    assert "TStart=0.001m" in out
+
+
+def test_digital_attrs_non_numeric_fallback():
+    attrs = dict(schematic._digital_attrs(
+        {"mntymxdly": "D0_GATE", "io_level": "IO_STD"}))
+    assert attrs["MNTYMXDLY"] == "0" and attrs["IO_LEVEL"] == "0"
+    attrs = dict(schematic._digital_attrs({"mntymxdly": "5", "io_level": "1"}))
+    assert attrs["MNTYMXDLY"] == "5" and attrs["IO_LEVEL"] == "1"
+
+
 def test_finish_yrng_override():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
