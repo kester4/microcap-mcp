@@ -149,7 +149,8 @@ def _parse_circuit(text: str) -> dict:
             continue
         kv = _kv(lines)
         if name == "Comp":
-            comp: dict = {"name": kv.get("Name"), "px": kv.get("Px"), "rot": kv.get("Rot", "0")}
+            comp: dict = {"name": kv.get("Name"), "px": kv.get("Px"),
+                          "rot": kv.get("Rot", "0"), "style": kv.get("Style", "")}
             attrs: list[dict] = []
             j = i + 1
             while j < len(sections) and sections[j][0] == "Attr":
@@ -192,15 +193,24 @@ def _xform(px: tuple[float, float], rot: int) -> tuple[float, float]:
     return ROT_TRANSFORMS.get(rot % 8, ROT_TRANSFORMS[0])(px[0], px[1])
 
 
-def _arc_points(bbox, p1, p2, steps: int = 20) -> list[tuple[float, float]]:
-    """Sample the ellipse between p1 and p2 along the shorter arc."""
+def _arc_points(bbox, p1, p2, steps: int = 48) -> list[tuple[float, float]]:
+    """Sample the ellipse between p1 and p2.
+
+    Micro-Cap arcs sweep in the decreasing-angle direction (from p1
+    to p2 through the side the shape needs), even when that is the
+    longer way round: Nand.root's arc from (25,24) to (24,-6) goes
+    through the rightmost point (40,8), i.e. -186 deg, not the
+    shorter -174 deg through the left side.
+    """
     x1, y1, x2, y2 = bbox
     cx, cy, rx, ry = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 2, (y2 - y1) / 2
     if rx == 0 or ry == 0:
         return [p1, p2]
     a1 = math.atan2((p1[1] - cy) / ry, (p1[0] - cx) / rx)
     a2 = math.atan2((p2[1] - cy) / ry, (p2[0] - cx) / rx)
-    delta = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    delta = (a2 - a1) % (2 * math.pi)
+    if delta > 0:
+        delta -= 2 * math.pi
     return [(cx + rx * math.cos(a1 + delta * t / steps),
              cy + ry * math.sin(a1 + delta * t / steps))
             for t in range(steps + 1)]
@@ -291,10 +301,13 @@ def render_schematic(text: str, *, scale: int = 2,
     shapes = _parse_shapedefs(text)
     circuit = _parse_circuit(text)
     compdefs = {}
-    # name -> (definition, [(pin_name, x, y), ...]) in file order.
-    # Pin entries like Pin="Out",d,9,0 take the first two numeric
-    # tokens as (x, y) (same rule as schematic.parse_compdef_pins).
-    compdef_meta: dict[str, tuple[str, list[tuple[str, int, int]]]] = {}
+    # name -> (definition, [(pin_name, x, y, label_offset), ...]) in
+    # file order.  Pin entries like Pin="Out",d,9,0 take the first two
+    # numeric tokens as (x, y) (same rule as
+    # schematic.parse_compdef_pins); a fourth/fifth numeric token is
+    # the pin-text offset (in shape units, relative to the pin) used
+    # when the component has Style=ShowPinText.
+    compdef_meta: dict[str, tuple[str, list[tuple[str, int, int, tuple[int, int] | None]]]] = {}
     for name, lines in split_sections(text):
         if name == "compdef":
             kv = _kv(lines)
@@ -307,7 +320,8 @@ def render_schematic(text: str, *, scale: int = 2,
                         nums = [t for t in (s.strip() for s in m.group(2).split(","))
                                 if re.fullmatch(r"-?\d+", t)]
                         if len(nums) >= 2:
-                            pins.append((m.group(1), int(nums[0]), int(nums[1])))
+                            label = (int(nums[2]), int(nums[3])) if len(nums) >= 4 else None
+                            pins.append((m.group(1), int(nums[0]), int(nums[1]), label))
                 compdef_meta[kv["Name"]] = (kv.get("Definition", ""), pins)
     # [Node Offsets]: node,page,GridX,GridY,OffsetX,OffsetY — a node
     # number the user dragged away from its pin.
@@ -323,9 +337,16 @@ def render_schematic(text: str, *, scale: int = 2,
                     if len(parts) >= 6:
                         node_offsets[(parts[0], parts[2], parts[3])] = (parts[4], parts[5])
 
+    pin_color = colors.get("Pin Connection", (255, 0, 0))
     # Collect draw ops in schematic px coordinates.
     ops: list[tuple] = []        # (kind, geometry, color)
     texts: list[tuple[str, tuple[float, float], tuple]] = []
+    # (pin name, (x, y) baseline anchor in schematic units) for
+    # Style=ShowPinText components (flip-flops): the label origin is
+    # the pin position in shape units plus the Pin trailing offset,
+    # rotated with the component; glyph bottoms sit ~4 units above
+    # the origin (measured on GUI screenshots of JKFF).
+    pin_texts: list[tuple[str, tuple[float, float]]] = []
     warnings: list[str] = []
     for comp in circuit["components"]:
         try:
@@ -349,6 +370,13 @@ def render_schematic(text: str, *, scale: int = 2,
         for attr in comp.get("attrs", []):
             if attr["visible"] and attr["value"]:
                 texts.append((attr["value"], (px[0] + attr["on"][0], px[1] + attr["on"][1]), attr_color))
+        if comp.get("style") == "ShowPinText":
+            meta = compdef_meta.get(comp.get("name") or "")
+            if meta:
+                for pin_name, x, y, label in meta[1]:
+                    if label is not None:
+                        lx, ly = _xform((x * 8 + label[0], y * 8 + label[1]), rot)
+                        pin_texts.append((pin_name, (px[0] + lx, px[1] + ly - 4)))
     for a, b in circuit["wires"]:
         ops.append((("line", a, b), wire_color))
     for gt in circuit["grid_texts"]:
@@ -372,7 +400,7 @@ def render_schematic(text: str, *, scale: int = 2,
             continue
         meta = compdef_meta.get(comp.get("name") or "")
         if meta and meta[1]:
-            for _pin_name, x, y in meta[1]:
+            for _pin_name, x, y, _label in meta[1]:
                 pos = _pin_position(px, rot, (x, y))
                 ordered_pins.append(pos)
                 if meta[0] == "Macro":
@@ -440,6 +468,8 @@ def render_schematic(text: str, *, scale: int = 2,
             _collect((op[1][0], op[1][1])); _collect((op[1][2], op[1][3]))
     for _t, (x, y), _c in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
+    for _t, (x, y) in pin_texts:
+        xs += [x, x + 40]; ys += [y - 10, y + 2]
     for _n, (x, y) in node_markers:
         xs += [x - 8, x + 8]; ys += [y - 8, y + 8]
     for x, y in junction_points:
@@ -453,29 +483,32 @@ def render_schematic(text: str, *, scale: int = 2,
     draw = ImageDraw.Draw(img)
     def S(pt):
         return ((pt[0] - x0) * scale, (pt[1] - y0) * scale)
+    # GUI line thickness ~3 screen px at zoom 1.875 = ~1.6 schematic
+    # units (measured on screenshots), not 1 unit.
+    lw = max(1, round(1.6 * scale))
     for op, color in ops:
         if op[0] == "line":
-            draw.line([S(op[1]), S(op[2])], fill=color, width=max(1, scale))
+            draw.line([S(op[1]), S(op[2])], fill=color, width=lw)
         elif op[0] == "current":
             a, b = S(op[1]), S(op[2])
-            draw.line([a, b], fill=color, width=max(1, scale))
+            draw.line([a, b], fill=color, width=lw)
             dx, dy = b[0] - a[0], b[1] - a[1]
             norm = math.hypot(dx, dy) or 1
             head = 7 * scale
             perp = (-dy / norm * head * 0.4, dx / norm * head * 0.4)
             tip = (b[0] - dx / norm * head, b[1] - dy / norm * head)
-            draw.line([b, (tip[0] + perp[0], tip[1] + perp[1])], fill=color, width=max(1, scale))
-            draw.line([b, (tip[0] - perp[0], tip[1] - perp[1])], fill=color, width=max(1, scale))
+            draw.line([b, (tip[0] + perp[0], tip[1] + perp[1])], fill=color, width=lw)
+            draw.line([b, (tip[0] - perp[0], tip[1] - perp[1])], fill=color, width=lw)
         elif op[0] == "poly":
             pts = [S(p) for p in op[1]]
             if op[2] and len(pts) > 2:
-                draw.polygon(pts, outline=color, width=max(1, scale))
+                draw.polygon(pts, outline=color, width=lw)
             else:
-                draw.line(pts, fill=color, width=max(1, scale), joint="curve")
+                draw.line(pts, fill=color, width=lw, joint="curve")
         elif op[0] == "ellipse":
-            draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
+            draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
         elif op[0] == "rect":
-            draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
+            draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
     for x, y in junction_points:
         cx, cy = S((x, y))
         # GUI dot diameter 12-13 screen px at zoom 1.875 = 6.7 units.
@@ -498,6 +531,15 @@ def render_schematic(text: str, *, scale: int = 2,
         except Exception:  # noqa: BLE001 - fallback placement
             draw.text((cx - 3 * scale, cy - 5 * scale), number,
                       fill=node_color, font=node_font)
+    # Pin names inside flip-flop boxes: Pin Connection Height=-10.
+    # pin_texts anchors are baselines (see collection above).
+    if pin_texts:
+        pin_font = _font(10 * scale if scale >= 2 else 10)
+        for name, (x, y) in pin_texts:
+            try:
+                draw.text(S((x, y)), name, fill=pin_color, font=pin_font, anchor="ls")
+            except (TypeError, ValueError):
+                draw.text(S((x, y - 10)), name, fill=pin_color, font=pin_font)
     # Attribute/Grid text: Height=-12 in the [Page] settings, i.e.
     # an em of ~12 schematic units (measured on GUI screenshots).
     font = _font(12 * scale if scale >= 2 else 12)

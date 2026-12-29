@@ -109,6 +109,50 @@ def _red_blobs(data):
     return blobs
 
 
+def test_arc_sweeps_the_long_way_for_nand():
+    from microcap_mcp.render import _arc_points
+    # Nand.root arc: (25,24) -> (24,-6) must bulge right through (40,8),
+    # not through the left side of the ellipse.
+    pts = _arc_points((11, -4, 40, 20), (25, 24), (24, -6))
+    assert max(p[0] for p in pts) > 39
+    assert min(p[0] for p in pts) > 23
+
+
+def test_show_pin_text_draws_pin_names():
+    from io import BytesIO
+
+    from PIL import Image
+
+    cir = CIR.replace("""[compdef]
+Name=Ground""", """[compdef]
+Name=JKFF
+Shape=JKFF
+PinCnt=2
+Pin="J",0,0,13,7
+Pin="Q",10,0,-20,7
+
+[shapedef]
+Name=JKFF
+Rectangle=8,-8,72,56
+
+[compdef]
+Name=Ground""")
+    cir = cir.replace("""[Comp]
+Name=Ground""", """[Comp]
+Name=JKFF
+Style=ShowPinText
+Px=200,200
+
+[Comp]
+Name=Ground""")
+    data, info = render_schematic(cir, scale=2)
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    red = sum(1 for x in range(img.width) for y in range(img.height)
+              if img.getpixel((x, y)) == (255, 0, 0))
+    assert red > 20  # pin names J / Q in red (pin-connection colour)
+
+
 def test_junction_dots_only_at_t_and_degree2_pins():
     # (224,300): 3 wires -> dot. (248,200): Plus pin, 2 wires -> dot.
     # (200,300): Ground pin, 2 wires -> dot.
