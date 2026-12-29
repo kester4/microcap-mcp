@@ -403,20 +403,26 @@ def render_schematic(text: str, *, scale: int = 2,
                 node_markers.append((str(net["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
-    # Red junction dots, measured on GUI screenshots (zoom 1.875,
-    # dot diameter 12-13 screen px = ~6.7 schematic units): a dot is
-    # drawn where >= 3 wire segments meet, or where exactly 2 meet at
-    # a component pin (except Macro pins, e.g. DClock).  Plain
-    # corners and single-wire pins get no dot.
+    # Red junction dots, measured on GUI screenshots (dot diameter
+    # 12-13 screen px at zoom 1.875 = ~6.7 schematic units; 8 px at
+    # zoom 1.25 in laba.cir): a dot is drawn where >= 3 wire segments
+    # meet, where exactly 2 meet at a component pin (except Macro
+    # pins, e.g. DClock), or where >= 2 component pins coincide
+    # (e.g. back-to-back diodes).  Plain corners and single-wire
+    # pins get no dot.
     endpoint_count: dict[tuple[int, int], int] = {}
     for a, b in circuit["wires"]:
         endpoint_count[a] = endpoint_count.get(a, 0) + 1
         endpoint_count[b] = endpoint_count.get(b, 0) + 1
     pin_positions = set(ordered_pins)
+    pin_count: dict[tuple[int, int], int] = {}
+    for pos in ordered_pins:
+        pin_count[pos] = pin_count.get(pos, 0) + 1
     junction_points: list[tuple[float, float]] = []
     for pos, count in endpoint_count.items():
-        if count >= 3 or (count == 2 and pos in pin_positions
-                          and pos not in macro_pin_positions):
+        if (count >= 3 or pin_count.get(pos, 0) >= 2
+                or (count == 2 and pos in pin_positions
+                    and pos not in macro_pin_positions)):
             junction_points.append(pos)
 
     # Bounding box.
