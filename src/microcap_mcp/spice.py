@@ -248,6 +248,53 @@ def build_spice_text(
     return "\r\n".join(lines) + "\r\n"
 
 
+def _spice_parts(text: str) -> set[str]:
+    parts: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("*", ".")):
+            continue
+        token = line.split()[0]
+        if token and token[0].upper() in DEVICE_LETTERS:
+            parts.add(token)
+    return parts
+
+
+def validate_print_expressions(text: str, expressions: list[str] | None) -> list[str]:
+    """Check I(<part>) references in .PRINT expressions against the circuit.
+
+    Micro-Cap aborts the whole batch with "Can't find label 'X' in
+    I(...)" if one expression names a part that is not in the file
+    (e.g. a shared expression list reused for a different circuit).
+    ``v(...)``/``ph(...)`` accept node names as well as parts, so only
+    I() is validated. Returns a list of problems (empty = OK).
+    """
+    if not expressions:
+        return []
+    parts = _spice_parts(text)
+    problems: list[str] = []
+    for expr in expressions:
+        for m in re.finditer(r"\bI\(\s*([A-Za-z][A-Za-z0-9_]*)", expr):
+            if m.group(1) not in parts:
+                problems.append(
+                    f"{expr!r}: I({m.group(1)}) names a part that is not in "
+                    f"the circuit (parts: {', '.join(sorted(parts))})")
+    return problems
+
+
+def source_dc_value(text: str, var: str) -> float | None:
+    """Current DC value of source *var* in a .ckt, or None if unknown."""
+    for line in text.splitlines():
+        tokens = line.strip().split()
+        if len(tokens) >= 5 and tokens[0].upper() == var.upper() \
+                and tokens[3].upper() == "DC":
+            try:
+                return float(tokens[4])
+            except ValueError:
+                return None
+    return None
+
+
 def parse_spice_text(text: str) -> dict:
     """Best-effort parse of a .ckt file into components/directives."""
     components: list[dict] = []

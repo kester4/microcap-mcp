@@ -16,6 +16,8 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_component_pins` | Абсолютные позиции пинов компонента (Px/Rot) для прокладки проводов |
 | `microcap_run_analysis` | Batch-запуск: transient, AC, DC, HD, ID, stability, WC |
 | `microcap_run_transient` / `_ac` / `_dc` | Анализ с настройкой пределов (.TRAN/.AC/.DC + .PRINT) |
+| `microcap_run_operating_point` | Рабочая точка `.ckt` (DC LIST с текущим значением источника; batch `/OP` и `.OP` отклоняются) |
+| `microcap_render_schematic` | PNG схемы из `.cir` (провода, `shapedef`, подписи; GUI-free, т.к. batch `/ic` зависает) |
 | `microcap_run_hd` / `_id` / `_stability` / `_worst_case` | Специализированные анализы |
 | `microcap_read_circuit` | Разобрать существующий `.cir`/`.ckt` |
 | `microcap_edit_component_value` | Изменить номинал компонента в `.cir` |
@@ -91,6 +93,11 @@ run"). Сервер это учитывает автоматически. Чис
 - Многоклеммные детали (BJT, MOSFET, операционники) в `.cir`
   размещаются без автопроводов: геометрия пинов хранится в
   shape-файлах. Для них надёжный путь — `.ckt`.
+- Картинка схемы для протокола: `microcap_render_schematic`
+  (рисует `.cir`, а не скриншот GUI; аннотации φ/I — через
+  `labels`). `microcap_run_dc` на `.cir` без DC-лимитов (`I1`)
+  отклоняется с подсказкой, а DC LIST на `.ckt` предупреждает,
+  что заменяет значение источника.
 - Числовых таблиц в `.cir`-запуске нет (только `.TNO` рабочей
   точки); данные берутся из эквивалентного `.ckt`.
 - Курсорные измерения (Peak/Valley, High/Low, Go to X/Y, Delta)

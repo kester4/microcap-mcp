@@ -13,12 +13,13 @@ line must end with an image command (see runner.py).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import catalog, cirfile, cursors, numeric, runner, schematic
+from . import catalog, cirfile, cursors, numeric, render, runner, schematic
 from .config import (
     detect_install,
     ensure_workdir,
@@ -26,7 +27,8 @@ from .config import (
     safe_output_path,
     workdir,
 )
-from .spice import Component, analysis_to_directives, build_spice_text, parse_spice_text
+from .spice import (Component, analysis_to_directives, build_spice_text,
+                    parse_spice_text, source_dc_value, validate_print_expressions)
 
 mcp = FastMCP("microcap")
 
@@ -386,7 +388,8 @@ def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
     builtin = schematic.builtin_pin_positions(name, (px[0], px[1]), rot)
     if builtin:
         return {"ok": True, "name": name, "px": px, "rot": rot,
-                "template": "builtin", "pins": {k: list(v) for k, v in builtin.items()}}
+                "template": "builtin", "pins": {k: list(v) for k, v in builtin.items()},
+                **_pin_polarity(builtin)}
     template = schematic.find_template_with_pins(inst, name)
     if template is None:
         return {"ok": False, "error": f"no example .cir with Pin entries for {name}"}
@@ -395,7 +398,56 @@ def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
     if not pins:
         return {"ok": False, "error": f"compdef {name} has no Pin entries in {template}"}
     return {"ok": True, "name": name, "px": px, "rot": rot,
-            "template": str(template), "pins": {k: list(v) for k, v in pins.items()}}
+            "template": str(template), "pins": {k: list(v) for k, v in pins.items()},
+            **_pin_polarity(pins)}
+
+
+def _pin_polarity(pins: dict) -> dict:
+    """Explicit Plus/Minus coordinates (two-terminal parts).
+
+    Pin names are the source of truth: e.g. Battery Plus is at +48 px
+    from Px at rot 0, so at rot 1 it is +48 px in y (down) and at
+    rot 3 it is -48 px in y (up) — wire to ``plus``/``minus``, not to
+    a guessed side.
+    """
+    out: dict = {}
+    if "Plus" in pins:
+        out["plus"] = list(pins["Plus"])
+    if "Minus" in pins:
+        out["minus"] = list(pins["Minus"])
+    return out
+@mcp.tool()
+def microcap_render_schematic(
+    path: str,
+    filename: str | None = None,
+    scale: int = 2,
+    labels: list[dict] | None = None,
+) -> dict:
+    """Render a .cir schematic to a PNG image for reports/protocols.
+
+    Drawn from the .cir itself ([shapedef] primitives, wires, visible
+    attributes, [Grid Text]) — batch ``/ic`` hangs non-interactively,
+    so this is the GUI-free way to get a schematic picture.  It is a
+    drawing of the file, not a Dynamic DC screenshot: add measured
+    node voltages/currents with ``labels`` ({"text", "px": [x, y]} in
+    schematic px, e.g. from microcap_parse_numeric), or draw them
+    from the numeric results yourself.  Requires Pillow.
+    """
+    p = Path(path)
+    if not p.is_file() or p.suffix.lower() != ".cir":
+        return {"ok": False, "error": f"expected an existing .cir file: {path}"}
+    try:
+        data, info = render.render_schematic(
+            p.read_text(errors="ignore"), scale=scale, labels=labels)
+    except ImportError as exc:
+        return {"ok": False, "error": f"Pillow is required to render schematics: {exc}"}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    dest = safe_output_path(filename or f"{p.stem}_schematic.png")
+    dest.write_bytes(data)
+    return {"ok": True, "path": str(dest), **info}
+
+
 @mcp.tool()
 def microcap_convert_spice_to_schematic(
     source_path: str,
@@ -473,8 +525,17 @@ def microcap_run_analysis(
     wc requires wc_output (an expression, e.g. "v(OUT)").
     Returns the batch log summary and parsed numeric output.
     """
+    if any(a.lower() in ("op", "operating_point", "operating-point") for a in analyses):
+        return {"ok": False,
+                "error": "batch has no /OP flag (Micro-Cap rejects .OP in "
+                         ".ckt); use microcap_run_operating_point, which "
+                         "runs a DC LIST sweep at the source's current value"}
     inst = _install()
-    return runner.run_batch(inst, Path(path), analyses, defs, nof, save_analysis, timeout, wc_output)
+    try:
+        return runner.run_batch(inst, Path(path), analyses, defs, nof,
+                                save_analysis, timeout, wc_output)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 @mcp.tool()
@@ -531,6 +592,9 @@ def microcap_run_dc(
 
     For sweep="LIST", pass ``values`` (e.g. [20]); a LIN sweep with
     start == stop is rejected (zero points) — use LIST for one point.
+    LIST *replaces* the source's value (the result carries a
+    "warning" if it differs from the current value); for an
+    operating-point run use microcap_run_operating_point.
     """
     params = {"sweep": sweep, "var": var, "start": start,
               "stop": stop, "step": step, "temp": temp}
@@ -539,15 +603,41 @@ def microcap_run_dc(
     return _run_spice_analysis(path, "dc", params, print_expressions, "DC")
 
 
+def _cir_dc_source(text: str) -> str | None:
+    """Sweep-variable name from a .cir [Limits] DC block (I1), if any."""
+    for section in re.finditer(r"\[Limits\]\nAnalysis=DC\n(.*?)(?=\n\[|\Z)", text, re.S):
+        m = re.search(r"^I1=(.+)$", section.group(1), re.M)
+        if m and m.group(1).strip().upper() not in ("NONE", ""):
+            return m.group(1).strip()
+    return None
+
+
 def _run_spice_analysis(path: str, kind: str, params: dict,
                         print_expressions: list[str] | None, print_key: str) -> dict:
     p = Path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {path}"}
+    if p.suffix.lower() == ".cir" and kind == "dc":
+        # .cir runs use the stored [Limits]; var/start/stop are ignored.
+        # Without a DC sweep variable Micro-Cap fails with the cryptic
+        # "Error Source not found" — fail early with the fix instead.
+        if _cir_dc_source(p.read_text(errors="ignore")) is None:
+            return {"ok": False,
+                    "error": ("this .cir has no DC [Limits] sweep variable (I1); "
+                              "rebuild it with analysis_limits.dc.source (e.g. "
+                              f"\"{params.get('var', 'V1')}\") or run the equivalent "
+                              ".ckt with microcap_run_dc. The var/start/stop "
+                              "arguments are ignored for .cir files.")}
     if p.suffix.lower() == ".ckt":
+        text0 = p.read_text(errors="ignore")
+        problems = validate_print_expressions(text0, print_expressions)
+        if problems:
+            return {"ok": False,
+                    "error": "invalid print_expressions (one bad I(part) "
+                             "would abort the whole batch): " + "; ".join(problems)}
         # Rewrite the file in the workdir with the requested analysis
         # directives (replace existing same-type directives).
-        text = p.read_text(errors="ignore")
+        text = text0
         lines = [l for l in text.splitlines()
                  if not l.strip().upper().startswith((".TRAN", ".AC", ".DC", ".PRINT", ".PLOT"))]
         analysis = {"type": kind, **params}
@@ -571,9 +661,66 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
         dest = safe_output_path(f"{p.stem}_{kind}.ckt", subdir=subdir)
         dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
         inst = _install()
-        return runner.run_batch(inst, dest, [kind])
+        result = runner.run_batch(inst, dest, [kind])
+        if kind == "dc" and str(params.get("sweep", "")).upper() == "LIST" \
+                and params.get("values") and result.get("ok"):
+            current = source_dc_value(text, str(params.get("var", "V1")))
+            if current is not None and float(params["values"][0]) != current:
+                # A LIST sweep *replaces* the source value (unlike LIN,
+                # which only sweeps from it): a run with values=[0] on a
+                # 20 V source silently simulates a different circuit.
+                result["warning"] = (
+                    f"DC LIST replaced {params.get('var')} from its current "
+                    f"value {current} with {params['values'][0]}; the "
+                    "operating point is for the LIST value, not the "
+                    "original source value. Use values=[<current value>] "
+                    "for an operating-point run.")
+        return result
     inst = _install()
     return runner.run_batch(inst, p, [kind])
+
+
+@mcp.tool()
+def microcap_run_operating_point(
+    path: str,
+    var: str | None = None,
+    print_expressions: list[str] | None = None,
+) -> dict:
+    """Operating point of a .ckt at the source's current DC value.
+
+    Micro-Cap batch has no /OP flag and ``.OP`` in a .ckt is rejected
+    ("Illegal analysis type OP"), so this is a DC LIST sweep with the
+    single value the source already has — the result is the same
+    operating point, via a supported path.  ``var`` defaults to the
+    first voltage source in the file.  For .cir files use a .ckt
+    equivalent (stored [Limits] DC needs a sweep variable).
+    """
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file not found: {path}"}
+    if p.suffix.lower() != ".ckt":
+        return {"ok": False,
+                "error": "operating point via microcap_run_operating_point "
+                         "needs a .ckt file; for .cir, build a .ckt "
+                         "equivalent or set analysis_limits.dc.source"}
+    text = p.read_text(errors="ignore")
+    if not var:
+        for line in text.splitlines():
+            tokens = line.strip().split()
+            if len(tokens) >= 2 and tokens[0][0].upper() == "V" \
+                    and tokens[0].upper() not in ("VALUE",):
+                var = tokens[0]
+                break
+    if not var:
+        return {"ok": False, "error": "no voltage source found in .ckt"}
+    current = source_dc_value(text, var)
+    if current is None:
+        return {"ok": False,
+                "error": f"source {var} has no DC value to hold constant"}
+    return _run_spice_analysis(
+        path, "dc",
+        {"sweep": "LIST", "var": var, "values": [current], "temp": 27},
+        print_expressions, "DC")
 
 
 @mcp.tool()

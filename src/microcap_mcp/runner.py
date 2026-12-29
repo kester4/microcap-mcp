@@ -138,6 +138,15 @@ def run_batch(
         image_outputs = f"{circuit_path.stem}_plot.jpg"
     pages = _apage_names(circuit_path) if circuit_path.suffix.lower() == ".cir" else {}
     lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_outputs, wc_output, pages)
+    # Park any previous plot image: on a failed run Micro-Cap may
+    # overwrite it with an empty plot, destroying the last good one.
+    backups: dict[str, Path] = {}
+    for name in ({image_outputs} if isinstance(image_outputs, str) else set(image_outputs.values())):
+        target = workdir / name
+        if target.is_file():
+            backup = target.with_name(target.stem + ".prev" + target.suffix)
+            target.replace(backup)
+            backups[str(target)] = backup
     batch_path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     args = [str(install.exe)]
     if save_analysis:
@@ -179,6 +188,20 @@ def run_batch(
         images[analysis] = str(found) if found else None
     first_image = next((v for v in images.values() if v), None)
     ok = (not timed_out) and bool(doc.get("simulations")) and not doc.get("errors")
+    if not ok:
+        # Failed run: drop whatever plot was (re)written and restore
+        # the previous good image, if there was one.
+        for target_name, backup in backups.items():
+            target = Path(target_name)
+            if target.is_file():
+                target.unlink()
+            backup.replace(target)
+        images = {k: str(Path(v)) if v and Path(v).is_file() else None
+                  for k, v in images.items()}
+        first_image = next((v for v in images.values() if v), None)
+    else:
+        for backup in backups.values():
+            backup.unlink(missing_ok=True)
     return {
         "ok": ok,
         "timed_out": timed_out,
