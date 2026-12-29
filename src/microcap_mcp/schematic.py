@@ -461,6 +461,12 @@ def _label_offset(template_text: str, name: str) -> tuple[int, int] | None:
 def _comp_block(name: str, px: tuple[int, int], rot: int,
                 attrs: list[tuple[str, str]],
                 label_offset: tuple[int, int] | None = None) -> str:
+    # Ground's shape extends in +x at rot 0, i.e. sideways along a
+    # horizontal wire (overlapping it).  Hand-built files use rot 7,
+    # which hangs the symbol down from the wire; the pin stays at Px
+    # for any rot, so normalising rot 0 -> 7 is always safe.
+    if name == "Ground" and rot == 0:
+        rot = 7
     s = f"[Comp]\nName={name}\n"
     # Flip-flops draw their pin names inside the box only with this
     # style (as in hand-built .cir files).
@@ -476,8 +482,26 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
     # stepping pre-transform y would turn into a horizontal row for
     # rot 1/3, making PART and value run together ("C14u").
     bx, by = transform(x0, y0)
+    step = 14
+    if label_offset is not None and name in TWO_TERMINAL:
+        # Keep labels off the drawn shape: the compdef Label Offset
+        # (e.g. Resistor 18,6 / Diode 17,10) lands within the
+        # zigzag/triangle once rotated (rot 1/3 -> label on the
+        # zigzag, rot 2 -> label on the diode triangle, under the
+        # node number).  Push the perpendicular coordinate to at
+        # least 16 px from the shape axis; text starts at ON and
+        # runs right, so a left-side label needs the same clearance.
+        if rot % 8 in (1, 3, 5, 7):  # shape axis vertical
+            bx = -16 if bx < 0 else max(bx, 16)
+        else:  # shape axis horizontal
+            if by >= 0:
+                by = max(by, 16)
+            else:
+                by = min(by, -16)
+                # Stack away from the shape (upwards), not onto it.
+                step = -14
     for idx, (key, value) in enumerate(attrs):
-        ox, oy = bx, by + 14 * idx
+        ox, oy = bx, by + step * idx
         s += f"[Attr]\nON={ox},{oy},{key}\nV={value}\n"
         if key in _VISIBLE_ATTRS and not (
                 key == "VALUE" and name in _HIDDEN_VALUE_NAMES):

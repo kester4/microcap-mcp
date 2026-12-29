@@ -187,7 +187,37 @@ def test_comp_block_rotated_labels_stack_vertically():
     out = schematic._comp_block("Resistor", (600, 200), 3,
                                 [("PART", "R1"), ("RESISTANCE", "250")],
                                 label_offset=(18, 6))
-    assert "ON=6,-18,PART" in out and "ON=6,-4,RESISTANCE" in out
+    # label pushed clear of the vertical zigzag (x >= 16)
+    assert "ON=16,-18,PART" in out and "ON=16,-4,RESISTANCE" in out
+
+
+def test_ground_rot0_normalised_to_down():
+    # Regression (task 22): Ground at rot 0 draws sideways along the
+    # wire; it must hang down (rot 7, as in hand-built files).
+    out = schematic._comp_block("Ground", (320, 500), 0, [("PART", "G1")])
+    assert "Name=Ground\nPx=320,500\nRot=7" in out
+    out = schematic._comp_block("Ground", (320, 500), 7, [("PART", "G1")])
+    assert "Rot=7" in out
+
+
+def test_two_terminal_labels_clear_of_shape():
+    # Vertical Resistor rot 1: base offset (-6, 18) would sit on the
+    # zigzag; push to x <= -16.
+    out = schematic._comp_block("Resistor", (600, 280), 1,
+                                [("PART", "R1"), ("RESISTANCE", "470")],
+                                label_offset=(18, 6))
+    assert "ON=-16,18,PART" in out and "ON=-16,32,RESISTANCE" in out
+    # Horizontal Diode rot 2: base offset (-17, -10) would sit on the
+    # triangle under node 2; push up to -16 and stack upwards.
+    out = schematic._comp_block("Diode", (300, 200), 2,
+                                [("PART", "D1"), ("MODEL", "$GENERIC")],
+                                label_offset=(17, 10))
+    assert "ON=-17,-16,PART" in out and "ON=-17,-30,MODEL" in out
+    # Horizontal Resistor rot 0: push below the zigzag to y >= 16.
+    out = schematic._comp_block("Resistor", (320, 200), 0,
+                                [("PART", "R2"), ("RESISTANCE", "16")],
+                                label_offset=(18, 6))
+    assert "ON=18,16,PART" in out and "ON=18,30,RESISTANCE" in out
 
 
 def test_label_offset_parsed_from_compdef():

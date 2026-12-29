@@ -280,6 +280,9 @@ def microcap_create_schematic_free(
     "value": "1k", "model": ..., "package": ...}.  Pullup has a
     single "Digital" pin at +40 px in y at rot 0 (its compdef is
     built in — DATA has none); wire to that pin, not to Px.
+    Ground hangs down from the wire: use rot 7 (rot 0 is
+    auto-corrected to 7 — at rot 0 the symbol runs sideways along
+    the wire and overlaps it).
     Digital items accept "timing_model"/"io_model" (model names,
     defaults D0_GATE/IO_STD) and numeric "mntymxdly"/"io_level"
     (default 0).  Stim1: pass "digital": True plus
