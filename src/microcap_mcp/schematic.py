@@ -802,13 +802,14 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
 
 
 # The GUI view on open is controlled by [Page] Index=0 "Scale 3"
-# (zoom; screen px per schematic unit = _VIEW_K / Scale 3, calibrated
-# from an Auto Scale (F6) fit at 1920x1080 and 2560x1440) and
-# "SB 3=x,y" (the schematic coords at the drawing area's top-left
-# corner).  [Schematic] Scale does not affect the view.  A missing
-# or (0,0) SB 3 makes the GUI use its own default view, ignoring
-# Scale 3, so both fields are always written.
-_VIEW_K = 1.30
+# (zoom; screen px per schematic unit = _VIEW_K / Scale 3, measured
+# from wire positions at 1920x1080) and "SB 3=x,y" (the schematic
+# coords at the drawing area's top-left corner; absent means (0,0)).
+# [Schematic] Scale does not affect the view.  Only ladder values of
+# Scale 3 are honoured on load (other values fall back to 1.0), so
+# fits and explicit scales are snapped down to the ladder.
+_VIEW_K = 1.25
+ZOOM_LADDER = (0.25, 1 / 3, 0.5, 2 / 3, 1.0, 4 / 3, 2.0, 3.0)
 
 
 def _set_view(text: str, scale3: float, sb: tuple[int, int]) -> str:
@@ -877,18 +878,31 @@ def _view_for_bbox(bbox: tuple[int, int, int, int],
                    scale3: float | None = None) -> tuple[float, tuple[int, int]]:
     """(Scale 3, SB 3) that shows the bbox in the drawing area.
 
-    Drawing area = screen minus the component sidebar (~250 px) and
-    toolbars/status (~470 px vertically).  Without an explicit scale,
-    the zoom fits the bbox with 10% headroom.  The pan centres the
-    bbox in the visible schematic rect, clamped to >= 0.
+    Drawing area measured at 1920x1080 maximized: x 253..1890,
+    y 214..838, i.e. screen minus 283 px horizontally and 456 px
+    vertically.  The zoom is snapped down to ZOOM_LADDER (the only
+    values the GUI honours) so the whole bbox stays visible; an
+    explicit scale3 is snapped down the same way.  The pan centres
+    the bbox in the visible schematic rect, clamped to >= 0.
     """
     min_x, min_y, max_x, max_y = bbox
     width, height = max_x - min_x, max_y - min_y
-    draw_w, draw_h = screen[0] - 250, screen[1] - 470
+    draw_w, draw_h = screen[0] - 283, screen[1] - 456
     if scale3 is None:
-        k = min(draw_w / max(width, 1), draw_h / max(height, 1)) * 0.90
-        scale3 = _VIEW_K / k
-    scale3 = min(max(scale3, 0.25), 3.0)
+        # Smallest ladder step whose visible rect covers the bbox.
+        scale3 = ZOOM_LADDER[-1]
+        for step in ZOOM_LADDER:
+            visible_w = draw_w / (_VIEW_K / step)
+            visible_h = draw_h / (_VIEW_K / step)
+            if visible_w >= width and visible_h >= height:
+                scale3 = step
+                break
+    else:
+        snapped = ZOOM_LADDER[0]
+        for step in ZOOM_LADDER:
+            if step <= scale3:
+                snapped = step
+        scale3 = snapped
     k = _VIEW_K / scale3
     x0 = min_x - (draw_w / k - width) / 2
     y0 = min_y - (draw_h / k - height) / 2
