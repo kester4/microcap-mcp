@@ -149,6 +149,18 @@ def _parse_circuit(text: str) -> dict:
             continue
         kv = _kv(lines)
         if name == "Comp":
+            # Objects with Page>=1 live on other GUI pages (e.g. the
+            # Power Supplies page in lab_2/circuit1-2.cir); the GUI
+            # main page does not show them, so neither do we.
+            try:
+                if int(kv.get("Page") or 0) >= 1:
+                    j = i + 1
+                    while j < len(sections) and sections[j][0] == "Attr":
+                        j += 1
+                    i = j
+                    continue
+            except ValueError:
+                pass
             comp: dict = {"name": kv.get("Name"), "px": kv.get("Px"),
                           "rot": kv.get("Rot", "0"), "style": kv.get("Style", "")}
             attrs: list[dict] = []
@@ -170,6 +182,12 @@ def _parse_circuit(text: str) -> dict:
             i = j
             continue
         if name == "Wire":
+            try:
+                if int(kv.get("Page") or 0) >= 1:
+                    i += 1
+                    continue
+            except ValueError:
+                pass
             raw = kv.get("Pxs") or kv.get("Grids") or ""
             try:
                 n = [int(v) for v in raw.split(",") if v.strip()]
@@ -178,6 +196,12 @@ def _parse_circuit(text: str) -> dict:
             if len(n) >= 4:
                 wires.append(((n[0], n[1]), (n[2], n[3])))
         elif name == "Grid Text":
+            try:
+                if int(kv.get("Page") or 0) >= 1:
+                    i += 1
+                    continue
+            except ValueError:
+                pass
             m = re.match(r'"(.*)"', kv.get("Text", ""))
             try:
                 px = [int(v) for v in kv.get("Px", "").split(",") if v.strip()]
@@ -377,8 +401,9 @@ def render_schematic(text: str, *, scale: int = 2,
                     if label is not None:
                         lx, ly = _xform((x * 8 + label[0], y * 8 + label[1]), rot)
                         pin_texts.append((pin_name, (px[0] + lx, px[1] + ly - 4)))
-    for a, b in circuit["wires"]:
-        ops.append((("line", a, b), wire_color))
+    # Wires are drawn before component shapes: in the GUI the shape
+    # (e.g. a battery lead) overpaints a coincident wire segment.
+    wire_ops = [(("line", a, b), wire_color) for a, b in circuit["wires"]]
     for gt in circuit["grid_texts"]:
         texts.append((gt["text"], gt["px"], grid_color))
     for lab in labels or []:
@@ -387,10 +412,15 @@ def render_schematic(text: str, *, scale: int = 2,
         except (KeyError, TypeError, ValueError):
             warnings.append(f"bad label {lab!r}")
 
-    # Pin positions in component file order (the GUI puts a node
-    # number at the first pin of the net in file order).
+    # Pin positions in component file order.  The GUI puts a node
+    # number at the first pin of the net in file order, but prefers
+    # an analog (non-digital) component's pin when the net has one
+    # (lab_3/circuit2: box 1 sits on the resistor, not the DClock).
     from .schematic import pin_position as _pin_position
+    _DIGITAL_DEFS = {"Macro", "AND", "OR", "NAND", "NOR", "INV",
+                     "JKFF", "PULLUP", "STIM", "XOR", "XNOR", "BUFFER"}
     ordered_pins: list[tuple[int, int]] = []
+    ordered_digital: list[bool] = []
     macro_pin_positions: set[tuple[int, int]] = set()
     for comp in circuit["components"]:
         try:
@@ -403,13 +433,21 @@ def render_schematic(text: str, *, scale: int = 2,
             for _pin_name, x, y, _label in meta[1]:
                 pos = _pin_position(px, rot, (x, y))
                 ordered_pins.append(pos)
+                ordered_digital.append(meta[0] in _DIGITAL_DEFS)
                 if meta[0] == "Macro":
                     macro_pin_positions.add(pos)
         else:
             ordered_pins.append((px[0], px[1]))  # pseudo-pin (Ground, ...)
+            ordered_digital.append(False)
 
+    # [Circuit] Show Nodes=False hides node numbers in the GUI.
+    circuit_show_nodes = True
+    for name, lines in split_sections(text):
+        if name == "Circuit":
+            circuit_show_nodes = _kv(lines).get("Show Nodes", "True") != "False"
+            break
     node_markers: list[tuple[str, tuple[float, float]]] = []
-    if show_nodes:
+    if show_nodes and circuit_show_nodes:
         try:
             from . import cirfile as _cirfile
             from . import schematic as _schematic
@@ -420,8 +458,10 @@ def render_schematic(text: str, *, scale: int = 2,
                         or net.get("ground"):
                     continue  # GUI shows no node circle for ground (0)
                 pin_set = {tuple(p["xy"]) for p in net["pins"]}
-                pos = next((p for p in ordered_pins if p in pin_set),
-                           tuple(net["pins"][0]["xy"]))
+                pos = next((p for p, dig in zip(ordered_pins, ordered_digital)
+                            if p in pin_set and not dig),
+                           next((p for p in ordered_pins if p in pin_set),
+                                tuple(net["pins"][0]["xy"])))
                 if pos in seen_pos:
                     continue
                 seen_pos.add(pos)
@@ -458,7 +498,7 @@ def render_schematic(text: str, *, scale: int = 2,
     ys: list[float] = []
     def _collect(pt):
         xs.append(pt[0]); ys.append(pt[1])
-    for op, _color in ops:
+    for op, _color in wire_ops + ops:
         if op[0] == "line" or op[0] == "current":
             _collect(op[1]); _collect(op[2])
         elif op[0] == "poly":
@@ -486,7 +526,7 @@ def render_schematic(text: str, *, scale: int = 2,
     # GUI line thickness ~3 screen px at zoom 1.875 = ~1.6 schematic
     # units (measured on screenshots), not 1 unit.
     lw = max(1, round(1.6 * scale))
-    for op, color in ops:
+    for op, color in wire_ops + ops:
         if op[0] == "line":
             draw.line([S(op[1]), S(op[2])], fill=color, width=lw)
         elif op[0] == "current":

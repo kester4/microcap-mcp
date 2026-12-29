@@ -153,6 +153,35 @@ Name=Ground""")
     assert red > 20  # pin names J / Q in red (pin-connection colour)
 
 
+def test_show_nodes_false_hides_node_numbers():
+    # [Circuit] Show Nodes=False: GUI shows no node-number boxes.
+    from io import BytesIO
+
+    from PIL import Image
+
+    cir = CIR.replace("[Circuit]\n", "[Circuit]\nShow Nodes=False\n")
+    data, info = render_schematic(cir)
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    magenta = sum(1 for x in range(img.width) for y in range(img.height)
+                  if img.getpixel((x, y)) == (255, 0, 255))
+    assert magenta == 0
+
+
+def test_page_objects_are_not_rendered():
+    # A component on Page=3 (e.g. a power-supply page) is not on the
+    # GUI main page, so it must not appear in the render.
+    cir = CIR.replace("""[Comp]
+Name=Ground
+Px=200,300""", """[Comp]
+Name=Ground
+Px=200,300
+Page=3""")
+    _data, info = render_schematic(cir)
+    assert info["components"] == 1
+    assert info["warnings"] == []
+
+
 def test_junction_dots_only_at_t_and_degree2_pins():
     # (224,300): 3 wires -> dot. (248,200): Plus pin, 2 wires -> dot.
     # (200,300): Ground pin, 2 wires -> dot.
