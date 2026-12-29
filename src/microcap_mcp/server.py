@@ -315,6 +315,12 @@ def microcap_create_schematic_free(
     microcap_schematic_nets on the result to see which pins share
     a node before choosing waveform node numbers.
     stepping: {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
+    Keep px coordinates >= 100 (0,0 triggers an "illegal coordinates"
+    warning).  Wire interiors crossing each other are NOT connected
+    (verified), but a wire endpoint in the interior of another wire
+    is unreliable, so split trunks at every drop point.  Digital
+    waveforms must use node numbers, e.g. ["d(1)", "d(13)"] from
+    microcap_schematic_nets predicted_node — d(<part>) is illegal.
     """
     inst = _install()
     if not inst.found:
@@ -333,7 +339,8 @@ def microcap_create_schematic_free(
     dest.write_text(result["text"], encoding="utf-8")
     return {"ok": True, "path": str(dest), "template": result["template"],
             "components": components, "wires": wire_list,
-            "dropped_model_lines": result.get("dropped_model_lines", [])}
+            "dropped_model_lines": result.get("dropped_model_lines", []),
+            "warnings": result.get("warnings", [])}
 
 
 @mcp.tool()

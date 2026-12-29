@@ -670,7 +670,13 @@ def build_schematic_free(
         raise RuntimeError(f"template {template} has no [Schematic] section")
 
     parts = ""
+    warnings: list[str] = []
     for item in components:
+        px_tuple = tuple(item["px"])
+        if px_tuple[0] < 100 or px_tuple[1] < 100:
+            warnings.append(
+                f"component {item.get('part', item.get('name'))} at "
+                f"Px={px_tuple} (< 100) may trigger 'illegal coordinates'")
         attrs: list[tuple[str, str]] = []
         if item.get("part"):
             attrs.append(("PART", item["part"]))
@@ -713,7 +719,8 @@ def build_schematic_free(
     model_lines, dropped = _filter_binary_models(model_lines, install)
     out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
     return {"text": out, "template": str(template), "components": components,
-            "wires": wires, "dropped_model_lines": dropped}
+            "wires": wires, "dropped_model_lines": dropped,
+            "warnings": warnings}
 
 
 def compute_nets(parsed: dict) -> dict:
