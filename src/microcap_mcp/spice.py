@@ -210,6 +210,7 @@ def build_spice_text(
     options: list[str] | None = None,
     plot_expressions: list[str] | None = None,
     print_expressions: dict[str, list[str]] | None = None,
+    measures: list[str] | None = None,
 ) -> str:
     """Assemble a .ckt text.
 
@@ -235,6 +236,11 @@ def build_spice_text(
         lines.extend(analysis_to_directives(analysis))
     for key, exprs in (print_expressions or {}).items():
         lines.append(f".PRINT {key.upper()} {' '.join(exprs)}")
+    for m in measures or []:
+        # Verbatim .MEASURE lines, e.g. ".MEASURE TRAN PK MAX V(OUT)".
+        # Results are shown in the GUI only: batch .TNO/.ANO do not
+        # contain them (verified), use microcap_peak_valley instead.
+        lines.append(m if m.strip().upper().startswith(".MEASURE") else f".MEASURE {m}")
     if plot_expressions:
         # .PLOT needs an analysis type; default to TRAN
         lines.append(f".PLOT TRAN {' '.join(plot_expressions)}")

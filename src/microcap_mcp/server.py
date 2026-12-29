@@ -18,7 +18,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import catalog, cirfile, numeric, runner, schematic
+from . import catalog, cirfile, cursors, numeric, runner, schematic
 from .config import (
     detect_install,
     ensure_workdir,
@@ -193,6 +193,7 @@ def microcap_create_spice(
     includes: list[str] | None = None,
     filename: str = "circuit.ckt",
     print_expressions: dict[str, list[str]] | None = None,
+    measures: list[str] | None = None,
 ) -> dict:
     """Build a SPICE (.ckt) circuit file and save it in the workdir.
 
@@ -203,11 +204,15 @@ def microcap_create_spice(
     (DC/AC/SIN/PULSE/PWL/EXP/SFFM) and params.  Analyses: transient,
     ac, dc, op, tf, noise, sens, step (see Reference Manual ch. 30).
     print_expressions maps TRAN/AC/DC to expressions for .PRINT.
+    measures: verbatim .MEASURE lines (e.g. ".MEASURE TRAN PK MAX
+    V(OUT) FROM=0 TO=10m") for GUI display only — batch .TNO/.ANO
+    do not contain .MEASURE results; use microcap_peak_valley /
+    microcap_go_to_y for batch numbers.
     """
     comps = [_component_from_dict(c) for c in components]
     pe = print_expressions or _analyses_to_print_map(analyses or [])
     text = build_spice_text(title, comps, analyses, models, params, defines, includes,
-                            print_expressions=pe)
+                            print_expressions=pe, measures=measures)
     dest = safe_output_path(filename)
     dest.write_text(text, encoding="ascii")
     return {"ok": True, "path": str(dest), "text": text}
@@ -614,6 +619,218 @@ def microcap_parse_numeric(path: str) -> dict:
         return {"ok": False, "error": f"file not found: {path}"}
     return {"ok": True, "path": str(p),
             **numeric.parse_numeric_output(p.read_text(errors="ignore"))}
+
+
+def _load_waveform_table(path: str) -> tuple[dict | None, str | None]:
+    """Load a numeric file and return its waveform table (or an error)."""
+    p = Path(path)
+    if not p.is_file():
+        return None, f"file not found: {path}"
+    table = numeric.parse_waveform_table(p.read_text(errors="ignore"))
+    if table is None:
+        return None, (
+            f"no 'Interpolated Waveform Values' table in {path} "
+            "(.cir batch runs only write the operating point). "
+            "Run a .ckt with .PRINT (microcap_run_transient / "
+            "microcap_run_transient_peak_valley) instead.")
+    return table, None
+
+
+# ------------------------------------------------------------- cursors
+# Batch equivalents of the Scope cursor buttons (Peak, Valley, High,
+# Low, Go to X, Go to Y, Delta/Slope) computed from the .PRINT table.
+# See microcap_mcp.cursors for the semantics.
+
+@mcp.tool()
+def microcap_peak_valley(path: str, columns: list[str] | None = None,
+                         x_min: float | None = None, x_max: float | None = None,
+                         include_local: bool = True) -> dict:
+    """Peak/Valley (High/Low) for waveform columns of a .TNO/.ANO/.DNO file.
+
+    Per column: global high/low with the x where they occur, peak to
+    peak, mean, RMS, amplitude and limiting half-wave, plus every
+    local peak/valley when include_local is set.  This is the
+    batch equivalent of the GUI Peak/Valley/High/Low buttons.
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        return {"ok": True, "path": str(path),
+                **cursors.summarize(table, columns, x_min, x_max, include_local)}
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@mcp.tool()
+def microcap_go_to_x(path: str, column: str, x: float, log_x: bool = False) -> dict:
+    """Go to X: interpolated y of ``column`` at independent value ``x``.
+
+    Use log_x=True for frequency sweeps (interpolation in log(f)).
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        return {"ok": True, "path": str(path), **cursors.go_to_x(table, column, x, log_x)}
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@mcp.tool()
+def microcap_go_to_y(path: str, column: str, target: float,
+                     direction: str = "first", occurrence: int = 1,
+                     log_x: bool = False,
+                     x_min: float | None = None, x_max: float | None = None) -> dict:
+    """Go to Y: first x where ``column`` crosses ``target``.
+
+    direction: "first" (any crossing), "rise", "fall", "last".
+    occurrence: n-th matching crossing from the left (ignored for
+    "last").  log_x=True interpolates in log(x), e.g. for AC sweeps.
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        hit = cursors.go_to_y(table, column, target, direction, occurrence,
+                              log_x, x_min, x_max)
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if hit is None:
+        return {"ok": False, "error": f"no crossing of {target} for {column}"}
+    return {"ok": True, "path": str(path), **hit}
+
+
+@mcp.tool()
+def microcap_cursor_delta(path: str, column: str, x1: float, x2: float,
+                          log_x: bool = False) -> dict:
+    """Left/Right cursor pair: Delta (dx, dy) and Slope between x1 and x2."""
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        return {"ok": True, "path": str(path),
+                **cursors.cursor_delta(table, column, x1, x2, log_x)}
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@mcp.tool()
+def microcap_ac_cutoffs(path: str, gain_column: str, input_column: str | None = None,
+                        phase_column: str | None = None,
+                        query_frequency: float | None = None) -> dict:
+    """Cutoff frequencies from an .ANO file, as read with Go to Y in the GUI.
+
+    Returns kmax, f_at_kmax, f_low, f_high, f0 (geometric mean),
+    bandwidth and the kmax/sqrt(2) level.  Gain is ``gain_column``
+    alone, or gain_column/input_column per row when input_column is
+    given.  With query_frequency, also returns gain and phase there
+    (Go to X, log interpolation).
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        return {"ok": True, "path": str(path),
+                **cursors.ac_cutoffs(table, gain_column, input_column,
+                                     phase_column, query_frequency)}
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _peak_valley_from_run(run: dict, kind: str, columns=None,
+                          x_min=None, x_max=None) -> dict:
+    """Attach a Peak/Valley summary to a run_batch result."""
+    out_file = (run.get("outputs", {}).get(kind) or {}).get("file")
+    if not out_file:
+        run["peak_valley"] = None
+        run["peak_valley_error"] = f"no {kind} numeric output produced"
+        return run
+    table, err = _load_waveform_table(out_file)
+    if err:
+        run["peak_valley"] = None
+        run["peak_valley_error"] = err
+        return run
+    try:
+        run["peak_valley"] = cursors.summarize(table, columns, x_min, x_max)
+    except (ValueError, IndexError) as exc:
+        run["peak_valley"] = None
+        run["peak_valley_error"] = str(exc)
+    return run
+
+
+@mcp.tool()
+def microcap_run_transient_peak_valley(
+    path: str,
+    printstep: str = "1u",
+    tstop: str = "10m",
+    npts: int = 101,
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+    columns: list[str] | None = None,
+    x_min: float | None = None,
+    x_max: float | None = None,
+) -> dict:
+    """Run transient analysis and report Peak/Valley in one call.
+
+    For .ckt files the .TRAN/.PRINT directives are rewritten (as in
+    microcap_run_transient) and the returned dict gains a
+    "peak_valley" summary computed from the .TNO table.  For .cir
+    files only the operating point is available, so "peak_valley"
+    is None — use the equivalent .ckt for cursor measurements.
+    """
+    run = _run_spice_analysis(path, "transient",
+                              {"printstep": printstep, "tstop": tstop,
+                               "npts": npts, "temp": temp},
+                              print_expressions, "TRAN")
+    if not run.get("ok"):
+        return run
+    return _peak_valley_from_run(run, "transient", columns, x_min, x_max)
+
+
+@mcp.tool()
+def microcap_run_ac_cutoffs(
+    path: str,
+    sweep: str = "LIN",
+    npts: int = 101,
+    fmin: str = "1",
+    fmax: str = "100k",
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+    gain_column: str = "V(OUT)",
+    input_column: str | None = None,
+    phase_column: str | None = None,
+    query_frequency: float | None = None,
+) -> dict:
+    """Run AC analysis and report kmax / f_low / f_high / f0 / phase.
+
+    For .ckt files the .AC/.PRINT directives are rewritten (as in
+    microcap_run_ac); the returned dict gains an "ac_cutoffs"
+    summary computed from the .ANO table.
+    """
+    run = _run_spice_analysis(path, "ac",
+                              {"sweep": sweep, "npts": npts, "fmin": fmin,
+                               "fmax": fmax, "temp": temp},
+                              print_expressions, "AC")
+    if not run.get("ok"):
+        return run
+    out_file = (run.get("outputs", {}).get("ac") or {}).get("file")
+    if not out_file:
+        run["ac_cutoffs"] = None
+        run["ac_cutoffs_error"] = "no ac numeric output produced"
+        return run
+    table, err = _load_waveform_table(out_file)
+    if err:
+        run["ac_cutoffs"] = None
+        run["ac_cutoffs_error"] = err
+        return run
+    try:
+        run["ac_cutoffs"] = cursors.ac_cutoffs(
+            table, gain_column, input_column, phase_column, query_frequency)
+    except (ValueError, IndexError) as exc:
+        run["ac_cutoffs"] = None
+        run["ac_cutoffs_error"] = str(exc)
+    return run
 
 
 @mcp.tool()

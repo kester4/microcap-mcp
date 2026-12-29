@@ -20,6 +20,11 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_read_circuit` | Разобрать существующий `.cir`/`.ckt` |
 | `microcap_edit_component_value` | Изменить номинал компонента в `.cir` |
 | `microcap_parse_numeric` | Разобрать `.TNO`/`.ANO`/`.DNO`/`.DDNO`/`.DANO` |
+| `microcap_peak_valley` | Peak/Valley (High/Low) и локальные экстремумы по `.TNO`/`.ANO` — batch-эквивалент кнопок курсоров GUI |
+| `microcap_go_to_x` / `microcap_go_to_y` | Курсор по координате: значение при заданном x / x при заданном y (лог-интерполяция для частот) |
+| `microcap_cursor_delta` | Delta/Slope пары Left/Right курсоров |
+| `microcap_ac_cutoffs` | kU max, fн, fв, f0, полоса и фаза на частоте из `.ANO` |
+| `microcap_run_transient_peak_valley` / `microcap_run_ac_cutoffs` | Запуск анализа + Peak/Valley / АЧХ-границы одним вызовом |
 | `microcap_list_examples`, `microcap_list_libraries`, `microcap_component_catalog`, `microcap_search_models` | Просмотр поставки |
 | `microcap_open_in_gui` | Открыть схему в GUI Micro-Cap |
 
@@ -88,3 +93,9 @@ run"). Сервер это учитывает автоматически. Чис
   shape-файлах. Для них надёжный путь — `.ckt`.
 - Числовых таблиц в `.cir`-запуске нет (только `.TNO` рабочей
   точки); данные берутся из эквивалентного `.ckt`.
+- Курсорные измерения (Peak/Valley, High/Low, Go to X/Y, Delta)
+  считаются по таблице `.PRINT` (`microcap_mcp.cursors`), а не
+  кликами по GUI: Peak/Valley — следующие локальные экстремумы,
+  High/Low — глобальные. Результаты `.MEASURE` в batch-режиме в
+  `.TNO`/`.ANO` не попадают (проверено), поэтому
+  `microcap_create_spice(measures=...)` — только для GUI.
