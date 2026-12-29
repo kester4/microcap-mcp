@@ -269,13 +269,15 @@ def render_schematic(text: str, *, scale: int = 2,
                      show_nodes: bool = True) -> tuple[bytes, dict]:
     """Render .cir *text* to PNG bytes. Returns (png_bytes, info).
 
-    Colours, node-number circles and red pin-connection dots follow
-    the GUI [Page] settings, so the picture resembles a Micro-Cap
-    screenshot of the same .cir (without the GUI chrome and without
-    Dynamic DC annotations — use ``labels`` for measured values).
-    ``show_nodes`` draws predicted node numbers (from
-    schematic.compute_nets); the Current arrows of two-terminal
-    shapes are not drawn, as in GUI screenshots.
+    Colours and node-number markers (white rounded rectangles with a
+    magenta outline and digit, placed at the wire-end pin, as in the
+    GUI) follow the GUI [Page] settings, so the picture matches a
+    Micro-Cap screenshot
+    of the same .cir (without the GUI chrome, the transient
+    selection highlight, and without Dynamic DC annotations — use
+    ``labels`` for measured values).  ``show_nodes`` draws predicted
+    node numbers (from schematic.compute_nets); the Current arrows
+    of two-terminal shapes are not drawn, as in GUI screenshots.
     """
     from PIL import Image, ImageDraw
 
@@ -289,11 +291,19 @@ def render_schematic(text: str, *, scale: int = 2,
     shapes = _parse_shapedefs(text)
     circuit = _parse_circuit(text)
     compdefs = {}
+    compdef_pins: dict[str, list[tuple[float, float]]] = {}
     for name, lines in split_sections(text):
         if name == "compdef":
             kv = _kv(lines)
             if kv.get("Name"):
                 compdefs[kv["Name"]] = kv.get("Shape", "")
+                pins = []
+                for line in lines:
+                    m = re.match(r'Pin="[^"]*",\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)', line.strip())
+                    if m:
+                        pins.append((float(m.group(1)), float(m.group(2))))
+                compdef_pins[kv["Name"]] = pins
+    _ = compdef_pins  # parsed for completeness; pins come from compute_nets
 
     # Collect draw ops in schematic px coordinates.
     ops: list[tuple] = []        # (kind, geometry, color)
@@ -341,17 +351,24 @@ def render_schematic(text: str, *, scale: int = 2,
             from . import schematic as _schematic
             nets = _schematic.compute_nets(_cirfile.parse_cir(text))
             seen_pos: set[tuple[int, int]] = set()
+            wire_ends = [b for a, b in circuit["wires"]]
             for net in nets["nets"]:
                 if net.get("predicted_node") is None or not net["pins"] \
                         or net.get("ground"):
                     continue  # GUI shows no node circle for ground (0)
-                pos = tuple(net["pins"][0]["xy"])
+                pin_set = {tuple(p["xy"]) for p in net["pins"]}
+                # GUI puts the number at the wire *end* pin when the
+                # net's pins are joined by a wire, else at the first pin.
+                pos = next((b for b in wire_ends if b in pin_set),
+                           tuple(net["pins"][0]["xy"]))
                 if pos in seen_pos:
                     continue
                 seen_pos.add(pos)
                 node_markers.append((str(net["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
+    # Red dots only at wire-wire junctions: the GUI shows no
+    # Pin Connection dot at a wire end meeting a component pin.
     endpoint_count: dict[tuple[int, int], int] = {}
     for a, b in circuit["wires"]:
         endpoint_count[a] = endpoint_count.get(a, 0) + 1
@@ -376,7 +393,7 @@ def render_schematic(text: str, *, scale: int = 2,
     for _t, (x, y), _c in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
     for _n, (x, y) in node_markers:
-        xs += [x - 14, x + 14]; ys += [y - 14, y + 14]
+        xs += [x - 14, x + 14]; ys += [y - 13, y + 13]
     for x, y in junction_points:
         xs += [x - 5, x + 5]; ys += [y - 5, y + 5]
     if not xs:
@@ -413,20 +430,24 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
     for x, y in junction_points:
         cx, cy = S((x, y))
-        r = max(3, 4 * scale)
+        r = max(4, 6 * scale)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=junction_color)
-    node_font = _font(13 * scale if scale >= 2 else 13)
+    # Node numbers as in the GUI: white rounded rectangle, magenta
+    # outline, magenta digit centred on the pin.
+    node_font = _font(17 * scale if scale >= 2 else 17)
     for number, (x, y) in node_markers:
         cx, cy = S((x, y))
-        r = max(6, 7 * scale)
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=node_color)
-        # Centre the number in the circle.
+        rx, ry = 12 * scale, 11 * scale
+        draw.rounded_rectangle([cx - rx, cy - ry, cx + rx, cy + ry],
+                               radius=int(min(rx, ry) * 0.55), fill="white",
+                               outline=node_color, width=max(2, 2 * scale))
         try:
             bbox = draw.textbbox((0, 0), number, font=node_font)
             draw.text((cx - (bbox[2] - bbox[0]) / 2, cy - (bbox[3] - bbox[1]) / 2 - bbox[1]),
-                      number, fill="white", font=node_font)
+                      number, fill=node_color, font=node_font)
         except Exception:  # noqa: BLE001 - fallback placement
-            draw.text((cx - 5 * scale, cy - 6 * scale), number, fill="white", font=node_font)
+            draw.text((cx - 5 * scale, cy - 8 * scale), number,
+                      fill=node_color, font=node_font)
     font = _font(16 * scale if scale >= 2 else 16)
     for text, (x, y), color in texts:
         draw.text(S((x, y)), text, fill=color, font=font)
