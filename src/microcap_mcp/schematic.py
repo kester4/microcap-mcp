@@ -417,13 +417,35 @@ _VISIBLE_ATTRS = {"PART", "RESISTANCE", "CAPACITANCE", "INDUCTANCE",
                   "VALUE", "LAPLACE", "ZEXP", "TABLE"}
 
 
-def _comp_block(name: str, px: tuple[int, int], rot: int, attrs: list[tuple[str, str]]) -> str:
-    s = f"[Comp]\nName={name}\nPx={px[0]},{px[1]}\n"
+def _label_offset(template_text: str, name: str) -> tuple[int, int] | None:
+    """First two numbers of the compdef ``Label Offset`` for *name*."""
+    m = re.search(
+        r"\[compdef\]\nName=" + re.escape(name) + r"\n.*?(?=\n\[compdef\]|\n\[Circuit\]|\Z)",
+        template_text, re.S,
+    )
+    if not m:
+        return None
+    lo = re.search(r"Label Offset=(-?\d+),(-?\d+)", m.group(0))
+    return (int(lo.group(1)), int(lo.group(2))) if lo else None
+
+
+def _comp_block(name: str, px: tuple[int, int], rot: int,
+                attrs: list[tuple[str, str]],
+                label_offset: tuple[int, int] | None = None) -> str:
+    s = f"[Comp]\nName={name}\n"
+    # Flip-flops draw their pin names inside the box only with this
+    # style (as in hand-built .cir files).
+    if name.endswith("FF"):
+        s += "Style=ShowPinText\n"
+    s += f"Px={px[0]},{px[1]}\n"
     if rot:
         s += f"Rot={rot}\n"
     s += "\n"
+    transform = ROT_TRANSFORMS.get(rot % 8, ROT_TRANSFORMS[0])
+    x0, y0 = label_offset if label_offset else (0, 0)
     for idx, (key, value) in enumerate(attrs):
-        s += f"[Attr]\nON={idx * 11},{idx * 11},{key}\nV={value}\n"
+        ox, oy = transform(x0, y0 + 14 * idx)
+        s += f"[Attr]\nON={ox},{oy},{key}\nV={value}\n"
         if key in _VISIBLE_ATTRS:
             s += "Style=8192\n"
         s += "\n"
@@ -558,7 +580,8 @@ def build_schematic(
             attrs.append((key, item["value"]))
         if item.get("model"):
             attrs.append(("MODEL", item["model"]))
-        parts += _comp_block(item["name"], px, item.get("rot", 0), attrs)
+        parts += _comp_block(item["name"], px, item.get("rot", 0), attrs,
+                             _label_offset(src, item["name"]))
         # "reverse" swaps which pin the incoming/outgoing wires touch:
         # the incoming wire goes to the far pin and the outgoing wire
         # leaves from the origin pin.  Needed for diodes, whose anode
@@ -591,7 +614,8 @@ def build_schematic(
             attrs.append((key, shunt["value"]))
         if shunt.get("model"):
             attrs.append(("MODEL", shunt["model"]))
-        parts += _comp_block(shunt["name"], (sx, y + 64), shunt.get("rot", 0), attrs)
+        parts += _comp_block(shunt["name"], (sx, y + 64), shunt.get("rot", 0), attrs,
+                             _label_offset(src, shunt["name"]))
         parts += _wire((sx, y), (sx, y + 64))
         parts += _comp_block("Ground", (sx + SHAPE_LEN, y + 112), 0, [])
         parts += _wire((sx + SHAPE_LEN, y + 64), (sx + SHAPE_LEN, y + 112))
@@ -805,7 +829,8 @@ def build_schematic_free(
                 attrs.extend(_digital_attrs(item))
             attrs.extend(_extra_attrs(item))
         attrs.extend(extra)
-        parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs)
+        parts += _comp_block(item["name"], tuple(item["px"]), item.get("rot", 0), attrs,
+                             _label_offset(src, item["name"]))
     for a, b in wires:
         parts += _wire(a, b)
     out = src[:start] + parts + src[end:]

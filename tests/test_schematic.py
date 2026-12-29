@@ -142,6 +142,28 @@ def test_stim1_attrs_match_reference():
     assert attrs["IO_LEVEL"] == "0" and attrs["POWER NODE"] == "$G_DPWR"
 
 
+def test_comp_block_label_offset_and_show_pin_text():
+    out = schematic._comp_block(
+        "JKFF", (320, 256), 0,
+        [("PART", "U1"), ("TIMING MODEL", "D0_EFF")],
+        label_offset=(55, 9))
+    assert "Style=ShowPinText" in out
+    assert "ON=55,9,PART" in out and "ON=55,23,TIMING MODEL" in out
+    out = schematic._comp_block("Resistor", (100, 200), 0,
+                                [("PART", "R1"), ("RESISTANCE", "1k")])
+    assert "ShowPinText" not in out
+    assert "ON=0,0,PART" in out and "ON=0,14,RESISTANCE" in out
+
+
+def test_label_offset_parsed_from_compdef():
+    text = ("[compdef]\nName=JKFF\nDefinition=JKFF\n"
+            "Label Offset=55,9,-29,57\nPinCnt=7\n\n"
+            "[compdef]\nName=Resistor\nLabel Offset=18,6,8,11\n")
+    assert schematic._label_offset(text, "JKFF") == (55, 9)
+    assert schematic._label_offset(text, "Resistor") == (18, 6)
+    assert schematic._label_offset(text, "Nope") is None
+
+
 def test_finish_yrng_override():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
@@ -391,10 +413,10 @@ def test_build_schematic_free_rotated():
     # zener uses MODEL + PACKAGE attributes
     assert "Name=Zener\nPx=276,200\nRot=1" in text
     assert "V=1N3879" in text
-    assert "ON=22,22,PACKAGE\nV=DO-203AA" in text
+    assert "PACKAGE\nV=DO-203AA" in text
     # MODEL/PACKAGE stay hidden (no Style=8192); primary values visible
-    assert "ON=11,11,MODEL\nV=DGEN\n\n" in text
-    assert "ON=11,11,RESISTANCE\nV=470\nStyle=8192" in text
+    assert "MODEL\nV=DGEN\n\n" in text
+    assert "RESISTANCE\nV=470\nStyle=8192" in text
     # node numbers shown by default, as in hand-built files
     assert "Show Nodes=True" in text
     # no decorative rectangles or title text from the template
@@ -424,8 +446,8 @@ def test_build_schematic_free_digital_and_waveforms():
     )
     text = result["text"]
     # digital defaults: TIMING MODEL / I/O MODEL / power+ground nodes
-    assert "ON=11,11,TIMING MODEL\nV=D0_GATE" in text
-    assert "ON=22,22,I/O MODEL\nV=IO_STD" in text
+    assert "TIMING MODEL\nV=D0_GATE" in text
+    assert "I/O MODEL\nV=IO_STD" in text
     assert "V=$G_DPWR" in text
     assert "V=$G_DGND" in text
     # JKFF uses its own timing model
@@ -468,19 +490,19 @@ def test_build_schematic_free_new_primitives():
         wires=[],
     )
     text = result["text"]
-    assert "ON=11,11,VALUE\nV=2" in text          # VofV gain
-    assert "ON=11,11,VALUE\nV=5*V(X1)" in text    # NFV expression
-    assert "ON=11,11,LAPLACE\nV=1/(1+1E-6*S)" in text
-    assert "ON=11,11,ZEXP\nV=ZFILTER" in text
-    assert "ON=22,22,CLOCK FREQUENCY\nV=24K" in text
-    assert "ON=11,11,TABLE\nV=(0,0) (2,2) (5,3)" in text
-    assert "ON=11,11,FILE\nV=ABS" in text
-    assert "ON=22,22,Param:LOW\nV=-2" in text
-    assert "ON=33,33,Param:HIGH\nV=2" in text
-    assert "ON=11,11,INDUCTORS\nV=L1 L2" in text
-    assert "ON=22,22,COUPLING\nV=1" in text
-    assert "ON=22,22,PCB\nV=20cm" in text
-    assert "ON=22,22,EXPRESSION\nV=V(OUT1)" in text
+    assert "VALUE\nV=2" in text          # VofV gain
+    assert "VALUE\nV=5*V(X1)" in text    # NFV expression
+    assert "LAPLACE\nV=1/(1+1E-6*S)" in text
+    assert "ZEXP\nV=ZFILTER" in text
+    assert "CLOCK FREQUENCY\nV=24K" in text
+    assert "TABLE\nV=(0,0) (2,2) (5,3)" in text
+    assert "FILE\nV=ABS" in text
+    assert "Param:LOW\nV=-2" in text
+    assert "Param:HIGH\nV=2" in text
+    assert "INDUCTORS\nV=L1 L2" in text
+    assert "COUPLING\nV=1" in text
+    assert "PCB\nV=20cm" in text
+    assert "EXPRESSION\nV=V(OUT1)" in text
 
 
 def test_build_schematic_free_switch_and_voltage_source():
@@ -541,7 +563,7 @@ def test_build_schematic_free_d45_bridge():
     )
     text = result["text"]
     assert "Name=D45\nPx=344,224\nRot=3" in text
-    assert "ON=11,11,MODEL\nV=$GENERIC\n\n" in text  # hidden, like hand-built
+    assert "MODEL\nV=$GENERIC\n\n" in text  # hidden, like hand-built
     assert "Show Nodes=True" in text
     assert "[Stepping]" not in text  # template stepping blocks stripped
     template_text = open(result["template"], errors="ignore").read()
