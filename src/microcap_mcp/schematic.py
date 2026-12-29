@@ -148,7 +148,18 @@ def _numeric_attr(item: dict, key: str) -> str:
 
 
 def _digital_attrs(item: dict) -> list[tuple[str, str]]:
-    """Standard digital-component attributes (as in hand-built files)."""
+    """Standard digital-component attributes (as in hand-built files).
+
+    Pullup is a power rail, not a gate: hand-built files give it only
+    I/O MODEL / IO_LEVEL / POWER NODE / GROUND NODE.
+    """
+    if item.get("name") == "Pullup":
+        return [
+            ("I/O MODEL", item.get("io_model", "IO_STD")),
+            ("IO_LEVEL", _numeric_attr(item, "io_level")),
+            ("POWER NODE", "$G_DPWR"),
+            ("GROUND NODE", "$G_DGND"),
+        ]
     return [
         ("TIMING MODEL", item.get("timing_model", "D0_GATE")),
         ("I/O MODEL", item.get("io_model", "IO_STD")),

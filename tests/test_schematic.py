@@ -128,6 +128,13 @@ def test_digital_attrs_non_numeric_fallback():
     assert attrs["MNTYMXDLY"] == "5" and attrs["IO_LEVEL"] == "1"
 
 
+def test_pullup_attrs_match_reference():
+    attrs = dict(schematic._digital_attrs({"name": "Pullup", "digital": True}))
+    assert "TIMING MODEL" not in attrs and "MNTYMXDLY" not in attrs
+    assert attrs["I/O MODEL"] == "IO_STD" and attrs["IO_LEVEL"] == "0"
+    assert attrs["POWER NODE"] == "$G_DPWR"
+
+
 def test_finish_yrng_override():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
