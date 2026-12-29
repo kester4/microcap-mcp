@@ -271,6 +271,8 @@ def microcap_create_schematic_free(
     plot_part: str = "R1",
     stepping: dict | None = None,
     filename: str = "circuit.cir",
+    view: dict | None = None,
+    annotations: list[dict] | None = None,
 ) -> dict:
     """Build a schematic (.cir) from explicit component placements.
 
@@ -334,6 +336,12 @@ def microcap_create_schematic_free(
     is unreliable, so split trunks at every drop point.  Digital
     waveforms must use node numbers, e.g. ["d(1)", "d(13)"] from
     microcap_schematic_nets predicted_node — d(<part>) is illegal.
+    Wires may be diagonal (e.g. star branches [[500, 450], [640, 530]]);
+    crossings do not connect.  view: {"scale": 1.0} sets the GUI zoom
+    on open (larger = further out; default {"fit": True} fits the
+    whole layout).  annotations: [{"text": "A", "px": [x, y]}] free
+    text labels ([Grid Text]) for phase/terminal letters like A, B,
+    C, 0 — use them to reproduce a reference picture exactly.
     """
     inst = _install()
     if not inst.found:
@@ -345,7 +353,7 @@ def microcap_create_schematic_free(
     try:
         result = schematic.build_schematic_free(
             inst, title, components, wire_list, analysis_limits, model_lines,
-            plot_part, stepping)
+            plot_part, stepping, view=view, annotations=annotations)
     except Exception as exc:  # noqa: BLE001 - report as tool error
         return {"ok": False, "error": str(exc)}
     dest = safe_output_path(filename)

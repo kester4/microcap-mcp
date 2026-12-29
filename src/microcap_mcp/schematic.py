@@ -801,6 +801,63 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
     return out
 
 
+# Zoom ladder used by Micro-Cap's Zoom In/Out toolbar buttons
+# (verified: two Zoom Out clicks take [Schematic] Scale 0.5 -> 2/3).
+# Larger Scale = view further out.  Setting [Schematic] Scale and
+# [Page] Index=0 "Scale 3" together makes the GUI open at that zoom;
+# the view pan itself is not stored in the file.
+ZOOM_LADDER = (0.25, 1 / 3, 0.5, 2 / 3, 1.0, 1.5, 2.0, 3.0)
+
+
+def _set_view_scale(text: str, scale: float) -> str:
+    """Set the GUI zoom for the schematic page (see ZOOM_LADDER)."""
+    text = re.sub(r"^Scale=[^\n]*$", f"Scale={scale!r}", text, count=1, flags=re.M)
+    page = re.compile(r"(\[Page\]\nIndex=0\n.*?)(?=\n\[Page\]|\n\[Text Area\]|\Z)", re.S)
+    return page.sub(
+        lambda m: re.sub(r"^Scale 3=[^\n]*$", f"Scale 3={scale!r}",
+                         m.group(1), count=1, flags=re.M),
+        text, count=1)
+
+
+def _fit_scale(components: list[dict],
+               wires: list[tuple[tuple[int, int], tuple[int, int]]]) -> float:
+    """Zoom (from ZOOM_LADDER) that fits the layout bounding box.
+
+    Measured on a 2560x1440 maximized window: ~1.26 screen px per
+    schematic unit at Scale=1, drawing area ~2320x1010 px.  Snap
+    down to the ladder so the whole layout is visible on open.
+    """
+    xs: list[int] = []
+    ys: list[int] = []
+    for c in components:
+        x, y = (int(v) for v in c["px"])
+        xs += [x - 48, x + 48]
+        ys += [y - 48, y + 48]
+    for a, b in wires:
+        xs += [a[0], b[0]]
+        ys += [a[1], b[1]]
+    if not xs:
+        return 1.0
+    width = max(xs) - min(xs) + 96
+    height = max(ys) - min(ys) + 96
+    # Never go above 1.0: small layouts would become tiny.
+    want = min(1841 / width, 801 / height, 1.0)
+    fit = ZOOM_LADDER[0]
+    for step in ZOOM_LADDER:
+        if step <= want:
+            fit = step
+    return fit
+
+
+def _grid_text_block(annotation: dict) -> str:
+    """A [Grid Text] label (e.g. "A", "B", "0") at schematic px."""
+    text = str(annotation["text"]).replace('"', "'")
+    x, y = (int(v) for v in annotation["px"])
+    return (f'[Grid Text]\nText="{text}"\nPx={x},{y}\n'
+            f'Height={annotation.get("height", -16)}\n'
+            f'Color={annotation.get("color", "#008000")}\n\n')
+
+
 def build_schematic_free(
     install: MicroCapInstall,
     title: str,
@@ -810,6 +867,8 @@ def build_schematic_free(
     model_lines: list[str] | None = None,
     plot_part: str = "R1",
     stepping: dict | None = None,
+    view: dict | None = None,
+    annotations: list[dict] | None = None,
 ) -> dict:
     """Build a .cir from explicit placements.
 
@@ -823,8 +882,12 @@ def build_schematic_free(
     rotates the drawn shape and moves pins accordingly (see
     ``pin_positions``); the origin pin stays at ``px``.  ``digital``
     adds the standard TIMING MODEL / I/O MODEL / POWER NODE /
-    GROUND NODE attribute set.  ``wires`` are axis-aligned segments
-    whose endpoints must land exactly on pin positions.
+    GROUND NODE attribute set.  ``wires`` are segments (axis-aligned
+    or diagonal) whose endpoints must land exactly on pin positions.
+    ``view``: {"scale": float} sets the GUI zoom on open, or
+    {"fit": True} (default) picks the zoom that fits the layout.
+    ``annotations``: [{"text": "A", "px": (x, y), ...}] free labels
+    drawn as [Grid Text] (phase/terminal letters like A, B, C, 0).
     """
     needed = [c["name"] for c in components]
     warnings: list[str] = []
@@ -893,8 +956,20 @@ def build_schematic_free(
         parts += _wire(a, b)
     out = src[:start] + parts + src[end:]
     out = _strip_template_junk(out)
+    # Annotations go in after the strip, which removes template
+    # [Grid Text] blocks (it would remove ours too).
+    if annotations:
+        idx = out.find("[Schematic]")
+        out = (out[:idx] + "".join(_grid_text_block(a) for a in annotations)
+               + out[idx:])
     model_lines, dropped = _filter_binary_models(model_lines, install)
     out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
+    if view and view.get("scale") is not None:
+        out = _set_view_scale(out, float(view["scale"]))
+    else:
+        # Default: open zoomed to fit the whole layout (templates
+        # open zoomed in on the first component otherwise).
+        out = _set_view_scale(out, _fit_scale(components, wires))
     return {"text": out, "template": str(template), "components": components,
             "wires": wires, "dropped_model_lines": dropped,
             "warnings": warnings}

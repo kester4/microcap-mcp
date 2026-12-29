@@ -220,6 +220,58 @@ def test_two_terminal_labels_clear_of_shape():
     assert "ON=18,16,PART" in out and "ON=18,30,RESISTANCE" in out
 
 
+def test_set_view_scale_sets_schematic_and_page():
+    text = ("[Schematic]\nScale=0.5\n\n[Page]\nIndex=0\nScale 0=1\n"
+            "Scale 3=0.5\nPx=248,267\n\n[Page]\nIndex=1\nScale 3=9\n")
+    out = schematic._set_view_scale(text, 1.0)
+    assert "[Schematic]\nScale=1.0" in out
+    assert "Index=0\nScale 0=1\nScale 3=1.0" in out
+    assert "Index=1\nScale 3=9" in out  # other pages untouched
+
+
+def test_fit_scale_snaps_down_to_ladder():
+    small = [{"px": (200, 200)}, {"px": (400, 200)}]
+    assert schematic._fit_scale(small, []) == 1.0
+    # 2000 px wide layout cannot fit at Scale 1 (1841/2096 < 1)
+    wide = [{"px": (100, 200)}, {"px": (2100, 200)}]
+    assert schematic._fit_scale(wide, []) == 2 / 3
+
+
+def test_grid_text_block():
+    out = schematic._grid_text_block({"text": "A", "px": (900, 190)})
+    assert '[Grid Text]\nText="A"\nPx=900,190\nHeight=-16\nColor=#008000' in out
+
+
+def test_free_diagonal_wire_annotations_and_fit_view():
+    # Regression (session 92792442): a star drawn exactly like the
+    # picture uses diagonal wires and A/B/C/0 text labels, and must
+    # open zoomed to fit.
+    inst = detect_install()
+    if not inst.found or not inst.data_dir:
+        pytest.skip("Micro-Cap installation not found")
+    result = schematic.build_schematic_free(
+        inst, "star",
+        components=[
+            {"name": "Sine Source", "part": "EA", "px": (500, 330), "rot": 3, "model": "EA50"},
+            {"name": "Ground", "part": "GND", "px": (500, 450), "rot": 7},
+        ],
+        wires=[((500, 330), (500, 450)), ((500, 450), (640, 530))],
+        annotations=[{"text": "A", "px": (880, 190)},
+                     {"text": "0", "px": (530, 460)}],
+    )
+    text = result["text"]
+    assert "Pxs=500,450,640,530" in text  # diagonal wire kept
+    assert '[Grid Text]\nText="A"\nPx=880,190' in text
+    assert '[Grid Text]\nText="0"\nPx=530,460' in text
+    assert "[Schematic]\n" in text and "\nScale=1.0\n" in text
+    assert "Scale 3=1.0" in text
+    # diagonal wire joins its endpoints in nets (EA Minus + Ground)
+    from microcap_mcp.cirfile import parse_cir
+    nets = schematic.compute_nets(parse_cir(text))
+    ground = next(n for n in nets["nets"] if n["ground"])
+    assert {p["part"] for p in ground["pins"]} == {"EA", "GND"}
+
+
 def test_label_offset_parsed_from_compdef():
     text = ("[compdef]\nName=JKFF\nDefinition=JKFF\n"
             "Label Offset=55,9,-29,57\nPinCnt=7\n\n"
