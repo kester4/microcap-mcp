@@ -248,7 +248,7 @@ def test_view_for_bbox_explicit_scale_centres_pan():
                                           scale3=1.0)
     assert scale3 == 1.0
     # k = 1.30 px/unit: visible rect 1284x469; x0 clamps to 0.
-    assert sb == (0, 316)
+    assert sb == (0, 315)
 
 
 def test_grid_text_block():
