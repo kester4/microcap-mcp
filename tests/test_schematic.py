@@ -234,7 +234,9 @@ def test_fit_scale_snaps_down_to_ladder():
     assert schematic._fit_scale(small, []) == 1.0
     # 2000 px wide layout cannot fit at Scale 1 (1841/2096 < 1)
     wide = [{"px": (100, 200)}, {"px": (2100, 200)}]
-    assert schematic._fit_scale(wide, []) == 2 / 3
+    assert schematic._fit_scale(wide, [], screen=(2560, 1440)) == 2 / 3
+    # Same layout on Full HD needs a further step down.
+    assert schematic._fit_scale(wide, [], screen=(1920, 1080)) == 0.5
 
 
 def test_grid_text_block():

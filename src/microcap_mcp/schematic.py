@@ -819,14 +819,28 @@ def _set_view_scale(text: str, scale: float) -> str:
         text, count=1)
 
 
+def _screen_size() -> tuple[int, int]:
+    """Primary display size in px (Windows); fallback 2560x1440."""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        return (int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1)))
+    except Exception:  # noqa: BLE001 - non-Windows / no display
+        return (2560, 1440)
+
+
 def _fit_scale(components: list[dict],
-               wires: list[tuple[tuple[int, int], tuple[int, int]]]) -> float:
+               wires: list[tuple[tuple[int, int], tuple[int, int]]],
+               screen: tuple[int, int] | None = None) -> float:
     """Zoom (from ZOOM_LADDER) that fits the layout bounding box.
 
-    Measured on a 2560x1440 maximized window: ~1.26 screen px per
-    schematic unit at Scale=1, drawing area ~2320x1010 px.  Snap
-    down to the ladder so the whole layout is visible on open.
+    ~1.26 screen px per schematic unit at Scale=1 (measured at
+    2560x1440); drawing area is the screen minus the component
+    sidebar (~240 px) and toolbars/status (~430 px vertically).
+    Snap down to the ladder so the whole layout is visible on open.
     """
+    if screen is None:
+        screen = _screen_size()
     xs: list[int] = []
     ys: list[int] = []
     for c in components:
@@ -841,7 +855,8 @@ def _fit_scale(components: list[dict],
     width = max(xs) - min(xs) + 96
     height = max(ys) - min(ys) + 96
     # Never go above 1.0: small layouts would become tiny.
-    want = min(1841 / width, 801 / height, 1.0)
+    want = min((screen[0] - 240) / 1.26 / width,
+               (screen[1] - 430) / 1.26 / height, 1.0)
     fit = ZOOM_LADDER[0]
     for step in ZOOM_LADDER:
         if step <= want:
@@ -969,7 +984,8 @@ def build_schematic_free(
     else:
         # Default: open zoomed to fit the whole layout (templates
         # open zoomed in on the first component otherwise).
-        out = _set_view_scale(out, _fit_scale(components, wires))
+        screen = tuple(view["screen"]) if view and view.get("screen") else None
+        out = _set_view_scale(out, _fit_scale(components, wires, screen))
     return {"text": out, "template": str(template), "components": components,
             "wires": wires, "dropped_model_lines": dropped,
             "warnings": warnings}
