@@ -800,4 +800,44 @@ def compute_nets(parsed: dict) -> dict:
             unconnected.extend(pins)
             continue
         nets.append({"ground": is_ground, "pins": pins})
-    return {"nets": nets, "unconnected_pins": unconnected}
+
+    # Predict Micro-Cap node numbers: scan [Comp] blocks in file
+    # order, pins in compdef order; the first non-ground net seen
+    # gets 1, the next 2, ...  Verified against hand-built files
+    # (lab 1: input=1, output=5; lab 2: opamp output=3) and against
+    # .TNO operating-point voltages.  It is a heuristic — wire-only
+    # junctions can shift later numbers — so verify with the run's
+    # operating point before trusting a waveform node.
+    root_to_net: dict[tuple[int, int], dict] = {}
+    for n in nets:
+        for p in n["pins"]:
+            root_to_net[find(tuple(p["xy"]))] = n
+    next_node = 1
+    for comp in parsed.get("components", []):
+        px_raw = comp.get("px") or ""
+        try:
+            px = tuple(int(v) for v in px_raw.split(",")[:2])  # type: ignore[assignment]
+        except (ValueError, TypeError):
+            continue
+        if len(px) != 2:
+            continue
+        try:
+            rot = int(comp.get("rot") or 0)
+        except (TypeError, ValueError):
+            rot = 0
+        for pin_name, x, y in defs.get(comp.get("name") or "", []):
+            pos = pin_position(px, rot, (x, y))
+            net = root_to_net.get(find(pos))
+            if net is None or net.get("predicted_node") is not None:
+                continue
+            if net["ground"]:
+                net["predicted_node"] = 0
+            else:
+                net["predicted_node"] = next_node
+                next_node += 1
+    for n in nets:
+        n.setdefault("predicted_node", None)
+    return {"nets": nets, "unconnected_pins": unconnected,
+            "node_numbering": "predicted by first-appearance scan of "
+            "components/pins; verify against the run's DC operating "
+            "point voltages before trusting a waveform node"}

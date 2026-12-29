@@ -162,6 +162,67 @@ Pxs=100,200,100,248
     assert [p["part"] for p in nets["unconnected_pins"]] == ["R1", "C1"]
 
 
+def test_compute_nets_predicted_node_numbers():
+    from microcap_mcp.cirfile import parse_cir
+    text = """[compdef]
+Name=Sine Source
+PinCnt=2
+Pin="Plus",6,0
+Pin="Minus",0,0
+
+[compdef]
+Name=Resistor
+PinCnt=2
+Pin="Plus",6,0
+Pin="Minus",0,0
+
+[Comp]
+Name=Sine Source
+Px=100,200
+
+[Attr]
+ON=0,0,PART
+V=V1
+
+[Comp]
+Name=Resistor
+Px=200,200
+
+[Attr]
+ON=0,0,PART
+V=R1
+
+[Comp]
+Name=Capacitor
+Px=300,200
+
+[Attr]
+ON=0,0,PART
+V=C1
+
+[Comp]
+Name=Ground
+Px=100,248
+
+[Wire]
+Pxs=148,200,200,200
+
+[Wire]
+Pxs=100,200,100,248
+
+[Wire]
+Pxs=248,200,300,200
+"""
+    nets = schematic.compute_nets(parse_cir(text))
+    by_node = {n["predicted_node"]: n for n in nets["nets"]}
+    # File order V1 then R1: V1 Plus net first (node 1), R1 Plus (node 2),
+    # ground net node 0.  (Capacitor needs a compdef-less fallback:
+    # without Pin entries it uses its origin as a pseudo-pin.)
+    assert by_node[1]["pins"][0]["part"] == "V1"
+    assert {p["part"] for p in by_node[2]["pins"]} == {"R1", "C1"}
+    assert by_node[0]["ground"] is True
+
+
 def test_dclock_template_has_no_embedded_macro_sections():
     # Regression: templates with embedded Type=Macro sections (e.g.
     # BASEBAND's Section=1 DClock definition) lose the macro
