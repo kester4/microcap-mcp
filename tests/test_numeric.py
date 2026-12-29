@@ -116,6 +116,21 @@ def test_parse_dynamic_ac_output():
     assert tables["AC Pin Currents"]["rows"]["Ir"]["R1"] == "3.583"
 
 
+def test_parse_digital_states_with_x():
+    # Regression (task 04): floating nodes report X; they must not
+    # truncate the rest of the line.
+    text = """DC Operating Point Digital States
+=================================
+Node     State Node     State Node     State Node     State Node     State
+1        X     2        X     3        0     4        1     5        0
+6        0     7        1     8        1     9        1
+
+"""
+    assert parse_numeric_output(text)["operating_point_digital_states"] == {
+        "1": None, "2": None, "3": 0, "4": 1, "5": 0,
+        "6": 0, "7": 1, "8": 1, "9": 1}
+
+
 def test_parse_batch_doc():
     doc = parse_batch_doc(DOC)
     assert doc["simulations"] == 1

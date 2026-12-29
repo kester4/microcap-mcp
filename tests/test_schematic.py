@@ -162,6 +162,70 @@ Pxs=100,200,100,248
     assert [p["part"] for p in nets["unconnected_pins"]] == ["R1", "C1"]
 
 
+def test_pullup_builtin_compdef_injected(tmp_path):
+    from microcap_mcp.config import MicroCapInstall
+    inst = MicroCapInstall(data_dir=tmp_path)  # empty DATA: no Pullup anywhere
+    out = schematic._inject_missing_defs("[Main]\n[Circuit]\n", ["Pullup"], inst)
+    assert "[compdef]\nName=Pullup" in out
+    assert 'Pin="Digital",0,5,5,0' in out
+    assert "[shapedef]\nName=Pullup" in out
+    # pin at +40 px in y at rot 0
+    assert schematic.builtin_pin_positions("Pullup", (368, 192), 0) == {"Digital": (368, 232)}
+    assert schematic.builtin_pin_positions("Resistor", (100, 200), 0) == {}
+
+
+def test_compute_nets_unconnected_pins_consume_node_numbers():
+    from microcap_mcp.cirfile import parse_cir
+    # JKFF-style: PREB and CLRB unconnected (no wires), then CLKB.
+    text = """[compdef]
+Name=JKFF
+PinCnt=3
+Pin="PREB",5,-3
+Pin="CLRB",5,9
+Pin="CLKB",0,3
+
+[Comp]
+Name=JKFF
+Px=328,336
+
+[Attr]
+ON=0,0,PART
+V=U1
+"""
+    parsed = parse_cir(text)
+    nets = schematic.compute_nets(parsed)
+    # All three pins unconnected (listed by coordinate).
+    assert nets["unconnected_pins"] == [
+        {"part": "U1", "name": "JKFF", "pin": "CLKB", "xy": [328, 360]},
+        {"part": "U1", "name": "JKFF", "pin": "PREB", "xy": [368, 312]},
+        {"part": "U1", "name": "JKFF", "pin": "CLRB", "xy": [368, 408]},
+    ]
+    # With a wire joining CLKB to another component the numbering
+    # must still skip the two floating pins.
+    text2 = text + """
+[compdef]
+Name=DClock
+PinCnt=1
+Pin="Out",9,0
+
+[Comp]
+Name=DClock
+Px=256,360
+
+[Attr]
+ON=0,0,PART
+V=X1
+
+[Wire]
+Pxs=328,360,328,360
+"""
+    # Wire is degenerate (same point) but touches CLKB's coordinate,
+    # so CLKB is a net; PREB/CLRB remain unconnected.
+    nets2 = schematic.compute_nets(parse_cir(text2))
+    by_node = {n["predicted_node"]: n for n in nets2["nets"]}
+    assert by_node[3]["pins"][0]["pin"] == "CLKB"
+
+
 def test_compute_nets_predicted_node_numbers():
     from microcap_mcp.cirfile import parse_cir
     text = """[compdef]

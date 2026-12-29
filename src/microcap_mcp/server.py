@@ -277,7 +277,10 @@ def microcap_create_schematic_free(
     Use this for layouts that are not a horizontal chain (vertical
     sources, ground buses, multi-pin parts).  Component items:
     {"name": "Resistor", "part": "R1", "px": [x, y], "rot": 0,
-    "value": "1k", "model": ..., "package": ...}.  Wires accept both
+    "value": "1k", "model": ..., "package": ...}.  Pullup has a
+    single "Digital" pin at +40 px in y at rot 0 (its compdef is
+    built in — DATA has none); wire to that pin, not to Px.
+    Digital items accept "mntymxdly"/"io_level".  Wires accept both
     [[x1, y1], [x2, y2]] and flat [x1, y1, x2, y2].  Pin positions
     for any component type come from microcap_component_pins; wire
     endpoints must land exactly on pin positions, and ground-bus
@@ -357,6 +360,10 @@ def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
     inst = _install()
     if not inst.found or not inst.data_dir:
         return {"ok": False, "error": "Micro-Cap installation not found"}
+    builtin = schematic.builtin_pin_positions(name, (px[0], px[1]), rot)
+    if builtin:
+        return {"ok": True, "name": name, "px": px, "rot": rot,
+                "template": "builtin", "pins": {k: list(v) for k, v in builtin.items()}}
     template = schematic.find_template_with_pins(inst, name)
     if template is None:
         return {"ok": False, "error": f"no example .cir with Pin entries for {name}"}

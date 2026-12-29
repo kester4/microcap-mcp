@@ -110,7 +110,7 @@ def parse_compdef_pins(template_text: str, name: str) -> list[tuple[str, int, in
     e.g. ``Pin="Out",d,9,0``) is skipped.
     """
     m = re.search(
-        r"\[compdef\]\nName=" + re.escape(name) + r"\n.*?(?=\n\[compdef\]|\n\[Circuit\])",
+        r"\[compdef\]\nName=" + re.escape(name) + r"\n.*?(?=\n\[compdef\]|\n\[Circuit\]|\Z)",
         template_text, re.S,
     )
     if not m:
@@ -142,11 +142,57 @@ def _digital_attrs(item: dict) -> list[tuple[str, str]]:
     return [
         ("TIMING MODEL", item.get("timing_model", "D0_GATE")),
         ("I/O MODEL", item.get("io_model", "IO_STD")),
-        ("MNTYMXDLY", "0"),
-        ("IO_LEVEL", "0"),
+        ("MNTYMXDLY", str(item.get("mntymxdly", "0"))),
+        ("IO_LEVEL", str(item.get("io_level", "0"))),
         ("POWER NODE", "$G_DPWR"),
         ("GROUND NODE", "$G_DGND"),
     ]
+
+
+# Compdefs/shapedefs that exist in hand-built files but in no
+# C:\MC12\DATA example, so template injection cannot find them.
+# Pullup's single pin "Digital" sits at (0, 5) grid units (+40 px
+# in y at Rot 0); wires must land on that pin, not on Px.
+BUILTIN_COMPDEFS: dict[str, tuple[str, str]] = {
+    "Pullup": (
+        "[compdef]\n"
+        "Name=Pullup\n"
+        "Definition=PULLUP\n"
+        "Shape=Pullup\n"
+        "Mask=4608\n"
+        "Used=6\n"
+        "memo=Digital Pullup Resistor\n"
+        "Label Offset=7,6,-24,4\n"
+        "PinCnt=1\n"
+        'Pin="Digital",0,5,5,0\n',
+        "[shapedef]\n"
+        "Name=Pullup\n"
+        "PolyOpen=11\n"
+        "PolyLine=0,0\n"
+        "PolyLine=0,0\n"
+        "PolyLine=0,6\n"
+        "PolyLine=4,8\n"
+        "PolyLine=-4,12\n"
+        "PolyLine=4,16\n"
+        "PolyLine=-4,20\n"
+        "PolyLine=4,24\n"
+        "PolyLine=-4,28\n"
+        "PolyLine=0,30\n"
+        "PolyLine=0,40\n"
+        "Line=8,0,-8,0\n"
+        "Line=-4,-8,4,-8\n"
+        "Line=0,-12,0,-4\n",
+    ),
+}
+
+
+def builtin_pin_positions(name: str, px: tuple[int, int], rot: int = 0) -> dict[str, tuple[int, int]]:
+    """Pin positions for a built-in compdef (e.g. Pullup), if any."""
+    if name not in BUILTIN_COMPDEFS:
+        return {}
+    compdef_text = BUILTIN_COMPDEFS[name][0]
+    return {pin: pin_position(px, rot, (x, y))
+            for pin, x, y in parse_compdef_pins(compdef_text, name)}
 
 
 def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | None:
@@ -203,8 +249,6 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
     circuit do not.  Injecting the missing definitions into the header
     (before [Circuit]) lets Micro-Cap load the generated file.
     """
-    if not install.data_dir:
-        return src
     present_comp = set(re.findall(r"\[compdef\]\nName=([^\n]+)", src))
     present_shape = set(re.findall(r"\[shapedef\]\nName=([^\n]+)", src))
     missing = [n for n in needed if n not in present_comp]
@@ -212,7 +256,13 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
         return src
     comp_blocks: dict[str, str] = {}
     shape_blocks: dict[str, str] = {}
-    for p in install.data_dir.rglob("*.cir"):
+    if not install.data_dir:
+        for name in missing:
+            if name in BUILTIN_COMPDEFS:
+                comp_blocks[name], shape_blocks[name] = BUILTIN_COMPDEFS[name]
+        if not comp_blocks:
+            return src
+    for p in (install.data_dir.rglob("*.cir") if install.data_dir else []):
         try:
             text = p.read_text(errors="ignore")
         except OSError:
@@ -233,6 +283,10 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
                    for s in (re.search(r"^Shape=([^\n]+)", b, re.M).group(1)
                              for b in comp_blocks.values() if re.search(r"^Shape=([^\n]+)", b, re.M))):
                 break
+    # Names with no compdef in DATA (e.g. Pullup): use built-in blocks.
+    for name in missing:
+        if name not in comp_blocks and name in BUILTIN_COMPDEFS:
+            comp_blocks[name], shape_blocks[name] = BUILTIN_COMPDEFS[name]
     # follow Root= references of collected shapes
     queue = list(shape_blocks)
     while queue:
@@ -657,10 +711,17 @@ def build_schematic_free(
     whose endpoints must land exactly on pin positions.
     """
     needed = [c["name"] for c in components]
+    warnings: list[str] = []
     template = _find_template(install, needed)
     if template is None:
         raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
     src = _inject_missing_defs(template.read_text(errors="ignore"), needed, install)
+    present_defs = set(re.findall(r"\[compdef\]\nName=([^\n]+)", src))
+    for name in dict.fromkeys(needed):
+        if name not in present_defs:
+            warnings.append(
+                f"component {name} has no compdef/shape in template or DATA; "
+                "Micro-Cap may ignore it")
     start = re.search(r"\n\[(Comp|Wire)\]\n", src[src.find("[Circuit]"):])
     if not start:
         raise RuntimeError(f"template {template} has no component section")
@@ -670,7 +731,6 @@ def build_schematic_free(
         raise RuntimeError(f"template {template} has no [Schematic] section")
 
     parts = ""
-    warnings: list[str] = []
     for item in components:
         px_tuple = tuple(item["px"])
         if px_tuple[0] < 100 or px_tuple[1] < 100:
@@ -820,6 +880,7 @@ def compute_nets(parsed: dict) -> dict:
         for p in n["pins"]:
             root_to_net[find(tuple(p["xy"]))] = n
     next_node = 1
+    seen_positions: set[tuple[int, int]] = set()
     for comp in parsed.get("components", []):
         px_raw = comp.get("px") or ""
         try:
@@ -834,14 +895,20 @@ def compute_nets(parsed: dict) -> dict:
             rot = 0
         for pin_name, x, y in defs.get(comp.get("name") or "", []):
             pos = pin_position(px, rot, (x, y))
-            net = root_to_net.get(find(pos))
-            if net is None or net.get("predicted_node") is not None:
+            if pos in seen_positions:
                 continue
-            if net["ground"]:
-                net["predicted_node"] = 0
-            else:
-                net["predicted_node"] = next_node
+            seen_positions.add(pos)
+            net = root_to_net.get(find(pos))
+            if net is None:
+                # Unconnected pin: still occupies a node number in
+                # pin order (e.g. floating PREB/CLRB before CLKB).
                 next_node += 1
+            elif net.get("predicted_node") is None:
+                if net["ground"]:
+                    net["predicted_node"] = 0
+                else:
+                    net["predicted_node"] = next_node
+                    next_node += 1
     for n in nets:
         n.setdefault("predicted_node", None)
     return {"nets": nets, "unconnected_pins": unconnected,

@@ -104,8 +104,12 @@ def parse_limits(text: str) -> dict:
 
 
 def parse_digital_states(text: str) -> dict:
-    """Parse 'DC Operating Point Digital States': {node: 0/1}."""
-    out: dict[str, int] = {}
+    """Parse 'DC Operating Point Digital States': {node: 0/1/None}.
+
+    Micro-Cap reports floating/unresolved digital nodes as ``X``;
+    record those as None instead of dropping the rest of the line.
+    """
+    out: dict[str, int | None] = {}
     marker = "DC Operating Point Digital States"
     if marker not in text:
         return out
@@ -116,15 +120,15 @@ def parse_digital_states(text: str) -> dict:
                 break
             continue
         tokens = line.split()
+        if tokens and tokens[0] == "Node":
+            continue  # header row
         i = 0
         while i + 1 < len(tokens):
             try:
                 out[tokens[i]] = int(tokens[i + 1])
             except ValueError:
-                break
+                out[tokens[i]] = None
             i += 2
-        if i == 0 and out:
-            break
     return out
 
 
