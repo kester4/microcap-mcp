@@ -73,8 +73,9 @@ def build_batch_lines(
         parts = [circuit_name]
         for d in defs or []:
             parts.append(f'/DEF "{d["name"]} {d["value"]}"')
-        if nof:
-            parts.append(f'/NOF "{nof}"')
+        # /NOF is accepted by the API but Micro-Cap 12.2 ignores it
+        # (verified: the numeric file is always named after the
+        # circuit stem), so it is not emitted.
         parts.append(flag)
         if flag == "/WC":
             if not wc_output:
@@ -202,7 +203,7 @@ def run_batch(
     else:
         for backup in backups.values():
             backup.unlink(missing_ok=True)
-    return {
+    result = {
         "ok": ok,
         "timed_out": timed_out,
         "exit_code": exit_code,
@@ -215,3 +216,7 @@ def run_batch(
         "images": images,
         "image": first_image,
     }
+    if nof:
+        result["warning"] = (f"nof={nof!r} ignored by Micro-Cap: numeric "
+                             "output is always named after the circuit stem")
+    return result

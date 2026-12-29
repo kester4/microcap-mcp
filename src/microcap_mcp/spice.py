@@ -88,7 +88,7 @@ _SOURCE_PARAM_ALIASES = {
 _SOURCE_PARAMS = {
     "DC": {"dc", "value", "ac"},
     "AC": {"ac", "value"},
-    "SIN": {"voff", "va", "value", "freq", "phase", "damp", "ac"},
+    "SIN": {"voff", "va", "value", "freq", "delay", "phase", "damp", "ac"},
     "PULSE": {"v1", "v2", "td", "tr", "tf", "pw", "per", "ac"},
     "PWL": {"points", "pwl", "ac"},
     "EXP": {"v1", "v2", "td1", "tc1", "td2", "tc2", "ac"},
@@ -121,12 +121,19 @@ def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, pa
     if st == "AC":
         return f"{part} {' '.join(nodes)} AC {params.get('ac', params.get('value', value or '1'))}"
     if st == "SIN":
+        # Micro-Cap order is SIN(voff va freq delay phase damp) —
+        # the 4th argument is a delay in seconds, not the phase
+        # (verified: phase in the 4th slot zeroes the source).
+        # Phase is not honoured by transient batch runs (all phases
+        # give the same plain sine); use AC sources for phase work.
+        extra = ""
+        if any(k in params for k in ("delay", "phase", "damp")):
+            extra = (f" {params.get('delay', 0)} {params.get('phase', 0)} "
+                     f"{params.get('damp', 0)}")
         line = (
             f"{part} {' '.join(nodes)} SIN({params.get('voff', 0)} "
             f"{params.get('va', params.get('value', 1))} {params.get('freq', 1000)}"
-            + (f" {params.get('phase', 0)}" if "phase" in params else "")
-            + (f" {params.get('damp', 0)}" if "damp" in params else "")
-            + ")"
+            f"{extra})"
         )
         # AC analyses need an AC component, otherwise V(OUT) is 0.
         if params.get("ac") is not None:

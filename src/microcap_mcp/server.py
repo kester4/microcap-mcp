@@ -210,8 +210,12 @@ def microcap_create_spice(
     capacitor, inductor, diode, bjt, mosfet, jfet, voltage_source,
     current_source, subckt, tline, raw.  Sources use source_type
     (DC/AC/SIN/PULSE/PWL/EXP/SFFM) and params.  SIN params:
-    {"voff", "va", "freq", "phase", "damp"} (aliases amplitude/A,
-    frequency/F, offset, damping); unknown keys are rejected.
+    {"voff", "va", "freq", "delay", "phase", "damp"} (aliases
+    amplitude/A, frequency/F, offset, damping); unknown keys are
+    rejected.  AC sources: params {"ac": "<magnitude> <phase_deg>"}
+    (magnitude is a peak value, phase in degrees).  Note: SIN
+    phase is not honoured in transient batch runs — use AC
+    sources for phase-shifted (e.g. three-phase) experiments.
     Analyses: transient,
     ac, dc, op, tf, noise, sens, step (see Reference Manual ch. 30).
     print_expressions maps TRAN/AC/DC to expressions for .PRINT.
@@ -585,6 +589,29 @@ def microcap_run_transient(
                                print_expressions, "TRAN", nof=nof)
 
 
+def _parse_freq(value) -> float | None:
+    """Numeric frequency from a value like '50', '100k', '1Meg'."""
+    m = re.match(r"^\s*([+-]?[\d.]+)\s*(k|Meg|M|m|u)?\s*$", str(value))
+    if not m:
+        return None
+    mult = {"k": 1e3, "Meg": 1e6, "M": 1e6, "m": 1e-3, "u": 1e-6}.get(m.group(2), 1.0)
+    return float(m.group(1)) * mult
+
+
+def _ac_range(fmin: str, fmax: str, npts: int) -> tuple[str, str, int, float | None]:
+    """Expand a single-frequency AC request to a ±1% sweep.
+
+    Micro-Cap writes no waveform table for fmin == fmax, so a
+    one-frequency run is widened and the caller picks the row at
+    the requested frequency (microcap_go_to_x).  Returns
+    (fmin, fmax, npts, requested_frequency_or_None).
+    """
+    lo, hi = _parse_freq(fmin), _parse_freq(fmax)
+    if lo is None or hi is None or lo != hi or lo <= 0:
+        return fmin, fmax, npts, None
+    return str(lo * 0.99), str(lo * 1.01), max(npts, 3), lo
+
+
 @mcp.tool()
 def microcap_run_ac(
     path: str,
@@ -596,10 +623,20 @@ def microcap_run_ac(
     print_expressions: list[str] | None = None,
     nof: str | None = None,
 ) -> dict:
-    """Run AC analysis on a .ckt (sets .AC/.PRINT) or a .cir."""
-    return _run_spice_analysis(path, "ac", {"sweep": sweep, "npts": npts, "fmin": fmin,
-                                            "fmax": fmax, "temp": temp},
-                               print_expressions, "AC", nof=nof)
+    """Run AC analysis on a .ckt (sets .AC/.PRINT) or a .cir.
+
+    A single frequency (fmin == fmax) is run as a ±1% sweep and the
+    result carries ``requested_frequency``; read the row at that
+    frequency with microcap_go_to_x.
+    """
+    fmin, fmax, npts, requested = _ac_range(fmin, fmax, npts)
+    result = _run_spice_analysis(path, "ac", {"sweep": sweep, "npts": npts, "fmin": fmin,
+                                              "fmax": fmax, "temp": temp},
+                                 print_expressions, "AC", nof=nof)
+    if requested is not None:
+        result["requested_frequency"] = requested
+        result["actual_range"] = [fmin, fmax]
+    return result
 
 
 @mcp.tool()
@@ -835,10 +872,16 @@ def microcap_peak_valley(path: str, columns: list[str] | None = None,
     if err:
         return {"ok": False, "error": err}
     try:
-        return {"ok": True, "path": str(path),
-                **cursors.summarize(table, columns, x_min, x_max, include_local, prominence)}
+        result = {"ok": True, "path": str(path),
+                  **cursors.summarize(table, columns, x_min, x_max, include_local, prominence)}
     except (ValueError, IndexError) as exc:
         return {"ok": False, "error": str(exc)}
+    if table.get("units") and "Hz" in str(table["units"][0]):
+        result["warning"] = ("x-axis is frequency, not time: high/low "
+                             "over a frequency sweep are not amplitude "
+                             "values; use the row at the frequency of "
+                             "interest (microcap_go_to_x)")
+    return result
 
 
 @mcp.tool()

@@ -6,8 +6,16 @@ from microcap_mcp.runner import _apage_names, build_batch_lines
 def test_batch_line_ends_with_image_command():
     lines = build_batch_lines("rc.ckt", ["transient", "ac"],
                               defs=[{"name": "IND", "value": "1"}], nof="rc_out")
-    assert lines[0] == 'rc.ckt /DEF "IND 1" /NOF "rc_out" /T /IA Page="MAIN" Output="plot.jpg"'
+    # Micro-Cap ignores /NOF, so it is not emitted.
+    assert lines[0] == 'rc.ckt /DEF "IND 1" /T /IA Page="MAIN" Output="plot.jpg"'
     assert lines[1].endswith('/A /IA Page="MAIN" Output="plot.jpg"')
+
+
+def test_ac_range_single_frequency_expanded():
+    from microcap_mcp.server import _ac_range
+    lo, hi, npts, requested = _ac_range("50", "50", 1)
+    assert requested == 50 and npts == 3 and lo != hi
+    assert _ac_range("1", "100k", 101) == ("1", "100k", 101, None)
 
 
 def test_batch_lines_per_analysis_image_output():

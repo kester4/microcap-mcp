@@ -63,6 +63,16 @@ def test_sin_aliases_and_unknown_keys_rejected():
                   params={"vo": 0, "value": 66, "freq": 50, "bogus": 1}).to_spice_line()
 
 
+def test_sin_delay_before_phase():
+    # Micro-Cap order: SIN(voff va freq delay phase damp).
+    c = Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"voff": 0, "va": 1, "freq": 50, "phase": 240})
+    assert c.to_spice_line() == "V1 IN 0 SIN(0 1 50 0 240 0)"
+    c2 = Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                   params={"voff": 0, "va": 1, "freq": 50, "delay": "1m", "phase": 90, "damp": 0.1})
+    assert c2.to_spice_line() == "V1 IN 0 SIN(0 1 50 1m 90 0.1)"
+
+
 def test_transient_tstep_and_plot_from_print_expressions():
     assert analysis_to_directives(
         {"type": "transient", "printstep": "10u", "tstop": "80m", "tstep": "10u"}
