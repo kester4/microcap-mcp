@@ -220,23 +220,35 @@ def test_two_terminal_labels_clear_of_shape():
     assert "ON=18,16,PART" in out and "ON=18,30,RESISTANCE" in out
 
 
-def test_set_view_scale_sets_schematic_and_page():
+def test_set_view_sets_scale3_and_sb():
     text = ("[Schematic]\nScale=0.5\n\n[Page]\nIndex=0\nScale 0=1\n"
             "Scale 3=0.5\nPx=248,267\n\n[Page]\nIndex=1\nScale 3=9\n")
-    out = schematic._set_view_scale(text, 1.0)
-    assert "[Schematic]\nScale=1.0" in out
-    assert "Index=0\nScale 0=1\nScale 3=1.0" in out
+    out = schematic._set_view(text, 1.2215, (0, 188))
+    assert "[Schematic]\nScale=0.5" in out  # not the view zoom
+    assert "Index=0\nScale 0=1\nSB 3=0,188\nScale 3=1.2215" in out
     assert "Index=1\nScale 3=9" in out  # other pages untouched
+    # Existing SB 3 is replaced, not duplicated.
+    out2 = schematic._set_view(out, 0.5, (10, 20))
+    assert out2.count("SB 3=") == 1 and "SB 3=10,20" in out2
 
 
-def test_fit_scale_snaps_down_to_ladder():
-    small = [{"px": (200, 200)}, {"px": (400, 200)}]
-    assert schematic._fit_scale(small, []) == 1.0
-    # 2000 px wide layout cannot fit at Scale 1 (1841/2096 < 1)
-    wide = [{"px": (100, 200)}, {"px": (2100, 200)}]
-    assert schematic._fit_scale(wide, [], screen=(2560, 1440)) == 2 / 3
-    # Same layout on Full HD needs a further step down.
-    assert schematic._fit_scale(wide, [], screen=(1920, 1080)) == 0.5
+def test_view_for_bbox_fits_star_at_full_hd():
+    # Star bbox from the session-92792442 layout; GUI Auto Scale
+    # (F6) produced Scale 3=1.2215..., SB 3=0,188 at 1920x1080.
+    scale3, sb = schematic._view_for_bbox((220, 190, 910, 780), (1920, 1080))
+    assert 1.1 < scale3 < 1.35
+    assert sb[0] == 0 and 150 < sb[1] < 220
+    # Same layout on a bigger screen fits at a smaller Scale 3 (zoomed in).
+    scale3_big, _ = schematic._view_for_bbox((220, 190, 910, 780), (2560, 1440))
+    assert scale3_big < scale3
+
+
+def test_view_for_bbox_explicit_scale_centres_pan():
+    scale3, sb = schematic._view_for_bbox((500, 500, 700, 600), (1920, 1080),
+                                          scale3=1.0)
+    assert scale3 == 1.0
+    # k = 1.28 px/unit: visible rect 1304x484; x0 clamps to 0.
+    assert sb == (0, 308)
 
 
 def test_grid_text_block():
@@ -265,8 +277,7 @@ def test_free_diagonal_wire_annotations_and_fit_view():
     assert "Pxs=500,450,640,530" in text  # diagonal wire kept
     assert '[Grid Text]\nText="A"\nPx=880,190' in text
     assert '[Grid Text]\nText="0"\nPx=530,460' in text
-    assert "[Schematic]\n" in text and "\nScale=1.0\n" in text
-    assert "Scale 3=1.0" in text
+    assert "SB 3=" in text and "Scale 3=" in text  # view fit written
     # diagonal wire joins its endpoints in nets (EA Minus + Ground)
     from microcap_mcp.cirfile import parse_cir
     nets = schematic.compute_nets(parse_cir(text))

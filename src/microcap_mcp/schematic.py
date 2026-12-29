@@ -801,46 +801,59 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
     return out
 
 
-# Zoom ladder used by Micro-Cap's Zoom In/Out toolbar buttons
-# (verified: two Zoom Out clicks take [Schematic] Scale 0.5 -> 2/3).
-# Larger Scale = view further out.  Setting [Schematic] Scale and
-# [Page] Index=0 "Scale 3" together makes the GUI open at that zoom;
-# the view pan itself is not stored in the file.
-ZOOM_LADDER = (0.25, 1 / 3, 0.5, 2 / 3, 1.0, 1.5, 2.0, 3.0)
+# The GUI view on open is controlled by [Page] Index=0 "Scale 3"
+# (zoom; screen px per schematic unit = _VIEW_K / Scale 3, calibrated
+# from an Auto Scale (F6) fit at 1920x1080 and 2560x1440) and
+# "SB 3=x,y" (the schematic coords at the drawing area's top-left
+# corner).  [Schematic] Scale does not affect the view.  A missing
+# or (0,0) SB 3 makes the GUI use its own default view, ignoring
+# Scale 3, so both fields are always written.
+_VIEW_K = 1.28
 
 
-def _set_view_scale(text: str, scale: float) -> str:
-    """Set the GUI zoom for the schematic page (see ZOOM_LADDER)."""
-    text = re.sub(r"^Scale=[^\n]*$", f"Scale={scale!r}", text, count=1, flags=re.M)
+def _set_view(text: str, scale3: float, sb: tuple[int, int]) -> str:
+    """Set the GUI zoom/pan for the schematic page."""
+    def repl(m: "re.Match[str]") -> str:
+        block = m.group(1)
+        block = re.sub(r"^Scale 3=[^\n]*$", f"Scale 3={scale3!r}",
+                       block, count=1, flags=re.M)
+        if re.search(r"^SB 3=", block, flags=re.M):
+            block = re.sub(r"^SB 3=[^\n]*$", f"SB 3={sb[0]},{sb[1]}",
+                           block, count=1, flags=re.M)
+        else:
+            block = block.replace("Scale 3=", f"SB 3={sb[0]},{sb[1]}\nScale 3=",
+                                  1)
+        return block
+
     page = re.compile(r"(\[Page\]\nIndex=0\n.*?)(?=\n\[Page\]|\n\[Text Area\]|\Z)", re.S)
-    return page.sub(
-        lambda m: re.sub(r"^Scale 3=[^\n]*$", f"Scale 3={scale!r}",
-                         m.group(1), count=1, flags=re.M),
-        text, count=1)
+    return page.sub(repl, text, count=1)
 
 
 def _screen_size() -> tuple[int, int]:
-    """Primary display size in px (Windows); fallback 2560x1440."""
+    """Primary display size in physical px (Windows); fallback 2560x1440.
+
+    GetSystemMetrics returns the DPI-scaled logical size (e.g. 1536x864
+    at 125% scaling), so read dmPelsWidth/dmPelsHeight from the raw
+    DEVMODE buffer of the current mode instead (offsets verified by
+    dumping the mode on this machine).
+    """
     try:
         import ctypes
-        user32 = ctypes.windll.user32
-        return (int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1)))
+        import struct
+        buf = ctypes.create_string_buffer(256)
+        if ctypes.windll.user32.EnumDisplaySettingsW(None, -1, buf):
+            w, h = struct.unpack_from("<II", buf, 172)
+            if w and h:
+                return (w, h)
     except Exception:  # noqa: BLE001 - non-Windows / no display
-        return (2560, 1440)
+        pass
+    return (2560, 1440)
 
 
-def _fit_scale(components: list[dict],
-               wires: list[tuple[tuple[int, int], tuple[int, int]]],
-               screen: tuple[int, int] | None = None) -> float:
-    """Zoom (from ZOOM_LADDER) that fits the layout bounding box.
-
-    ~1.26 screen px per schematic unit at Scale=1 (measured at
-    2560x1440); drawing area is the screen minus the component
-    sidebar (~240 px) and toolbars/status (~430 px vertically).
-    Snap down to the ladder so the whole layout is visible on open.
-    """
-    if screen is None:
-        screen = _screen_size()
+def _layout_bbox(components: list[dict],
+                 wires: list[tuple[tuple[int, int], tuple[int, int]]],
+                 annotations: list[dict] | None) -> tuple[int, int, int, int] | None:
+    """Bounding box of the layout, including component extents."""
     xs: list[int] = []
     ys: list[int] = []
     for c in components:
@@ -850,18 +863,36 @@ def _fit_scale(components: list[dict],
     for a, b in wires:
         xs += [a[0], b[0]]
         ys += [a[1], b[1]]
+    for a in annotations or []:
+        x, y = (int(v) for v in a["px"])
+        xs += [x, x + 20]
+        ys += [y, y + 20]
     if not xs:
-        return 1.0
-    width = max(xs) - min(xs) + 96
-    height = max(ys) - min(ys) + 96
-    # Never go above 1.0: small layouts would become tiny.
-    want = min((screen[0] - 240) / 1.26 / width,
-               (screen[1] - 430) / 1.26 / height, 1.0)
-    fit = ZOOM_LADDER[0]
-    for step in ZOOM_LADDER:
-        if step <= want:
-            fit = step
-    return fit
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _view_for_bbox(bbox: tuple[int, int, int, int],
+                   screen: tuple[int, int],
+                   scale3: float | None = None) -> tuple[float, tuple[int, int]]:
+    """(Scale 3, SB 3) that shows the bbox in the drawing area.
+
+    Drawing area = screen minus the component sidebar (~250 px) and
+    toolbars/status (~460 px vertically).  Without an explicit scale,
+    the zoom fits the bbox with 5% headroom.  The pan centres the
+    bbox in the visible schematic rect, clamped to >= 0.
+    """
+    min_x, min_y, max_x, max_y = bbox
+    width, height = max_x - min_x, max_y - min_y
+    draw_w, draw_h = screen[0] - 250, screen[1] - 460
+    if scale3 is None:
+        k = min(draw_w / max(width, 1), draw_h / max(height, 1)) * 0.95
+        scale3 = _VIEW_K / k
+    scale3 = min(max(scale3, 0.25), 3.0)
+    k = _VIEW_K / scale3
+    x0 = min_x - (draw_w / k - width) / 2
+    y0 = min_y - (draw_h / k - height) / 2
+    return scale3, (max(0, int(round(x0))), max(0, int(round(y0))))
 
 
 def _grid_text_block(annotation: dict) -> str:
@@ -899,8 +930,10 @@ def build_schematic_free(
     adds the standard TIMING MODEL / I/O MODEL / POWER NODE /
     GROUND NODE attribute set.  ``wires`` are segments (axis-aligned
     or diagonal) whose endpoints must land exactly on pin positions.
-    ``view``: {"scale": float} sets the GUI zoom on open, or
-    {"fit": True} (default) picks the zoom that fits the layout.
+    ``view``: {"scale": float} sets the GUI zoom on open (stored as
+    [Page] Scale 3 + SB 3 pan), or {"fit": True} (default) picks the
+    zoom/pan that fits the layout; {"screen": [w, h]} overrides the
+    detected display size for the fit.
     ``annotations``: [{"text": "A", "px": (x, y), ...}] free labels
     drawn as [Grid Text] (phase/terminal letters like A, B, C, 0).
     """
@@ -979,13 +1012,13 @@ def build_schematic_free(
                + out[idx:])
     model_lines, dropped = _filter_binary_models(model_lines, install)
     out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
-    if view and view.get("scale") is not None:
-        out = _set_view_scale(out, float(view["scale"]))
-    else:
-        # Default: open zoomed to fit the whole layout (templates
+    bbox = _layout_bbox(components, wires, annotations)
+    if bbox:
+        screen = tuple(view["screen"]) if view and view.get("screen") else _screen_size()
+        scale3 = float(view["scale"]) if view and view.get("scale") is not None else None
+        # Default: open with the whole layout in view (templates
         # open zoomed in on the first component otherwise).
-        screen = tuple(view["screen"]) if view and view.get("screen") else None
-        out = _set_view_scale(out, _fit_scale(components, wires, screen))
+        out = _set_view(out, *_view_for_bbox(bbox, screen, scale3))
     return {"text": out, "template": str(template), "components": components,
             "wires": wires, "dropped_model_lines": dropped,
             "warnings": warnings}
