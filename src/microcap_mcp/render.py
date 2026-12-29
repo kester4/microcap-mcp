@@ -270,9 +270,9 @@ def render_schematic(text: str, *, scale: int = 2,
     """Render .cir *text* to PNG bytes. Returns (png_bytes, info).
 
     Colours and node-number markers (white rounded rectangles with a
-    magenta outline and digit, placed at the wire-end pin, as in the
-    GUI) follow the GUI [Page] settings, so the picture matches a
-    Micro-Cap screenshot
+    magenta outline and digit, placed at the net's first pin in file
+    order, as in the GUI) follow the GUI [Page] settings, so the
+    picture matches a Micro-Cap screenshot
     of the same .cir (without the GUI chrome, the transient
     selection highlight, and without Dynamic DC annotations — use
     ``labels`` for measured values).  ``show_nodes`` draws predicted
@@ -291,7 +291,10 @@ def render_schematic(text: str, *, scale: int = 2,
     shapes = _parse_shapedefs(text)
     circuit = _parse_circuit(text)
     compdefs = {}
-    compdef_pins: dict[str, list[tuple[float, float]]] = {}
+    # name -> (definition, [(pin_name, x, y), ...]) in file order.
+    # Pin entries like Pin="Out",d,9,0 take the first two numeric
+    # tokens as (x, y) (same rule as schematic.parse_compdef_pins).
+    compdef_meta: dict[str, tuple[str, list[tuple[str, int, int]]]] = {}
     for name, lines in split_sections(text):
         if name == "compdef":
             kv = _kv(lines)
@@ -299,11 +302,26 @@ def render_schematic(text: str, *, scale: int = 2,
                 compdefs[kv["Name"]] = kv.get("Shape", "")
                 pins = []
                 for line in lines:
-                    m = re.match(r'Pin="[^"]*",\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)', line.strip())
+                    m = re.match(r'Pin="([^"]+)"\s*,\s*(.*)$', line.strip())
                     if m:
-                        pins.append((float(m.group(1)), float(m.group(2))))
-                compdef_pins[kv["Name"]] = pins
-    _ = compdef_pins  # parsed for completeness; pins come from compute_nets
+                        nums = [t for t in (s.strip() for s in m.group(2).split(","))
+                                if re.fullmatch(r"-?\d+", t)]
+                        if len(nums) >= 2:
+                            pins.append((m.group(1), int(nums[0]), int(nums[1])))
+                compdef_meta[kv["Name"]] = (kv.get("Definition", ""), pins)
+    # [Node Offsets]: node,page,GridX,GridY,OffsetX,OffsetY — a node
+    # number the user dragged away from its pin.
+    node_offsets: dict[tuple[int, int, int], tuple[int, int]] = {}
+    for name, lines in split_sections(text):
+        if name == "Node Offsets":
+            for line in lines:
+                if line.startswith("Offset="):
+                    try:
+                        parts = [int(v) for v in line[7:].split(",")]
+                    except ValueError:
+                        continue
+                    if len(parts) >= 6:
+                        node_offsets[(parts[0], parts[2], parts[3])] = (parts[4], parts[5])
 
     # Collect draw ops in schematic px coordinates.
     ops: list[tuple] = []        # (kind, geometry, color)
@@ -341,40 +359,64 @@ def render_schematic(text: str, *, scale: int = 2,
         except (KeyError, TypeError, ValueError):
             warnings.append(f"bad label {lab!r}")
 
-    # Node numbers (magenta circles, as in the GUI) and red dots at
-    # wire junctions / ground pins.
+    # Pin positions in component file order (the GUI puts a node
+    # number at the first pin of the net in file order).
+    from .schematic import pin_position as _pin_position
+    ordered_pins: list[tuple[int, int]] = []
+    macro_pin_positions: set[tuple[int, int]] = set()
+    for comp in circuit["components"]:
+        try:
+            px = tuple(int(v) for v in comp["px"].split(",")[:2])
+            rot = int(comp.get("rot") or 0)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        meta = compdef_meta.get(comp.get("name") or "")
+        if meta and meta[1]:
+            for _pin_name, x, y in meta[1]:
+                pos = _pin_position(px, rot, (x, y))
+                ordered_pins.append(pos)
+                if meta[0] == "Macro":
+                    macro_pin_positions.add(pos)
+        else:
+            ordered_pins.append((px[0], px[1]))  # pseudo-pin (Ground, ...)
+
     node_markers: list[tuple[str, tuple[float, float]]] = []
-    junction_points: list[tuple[float, float]] = []
     if show_nodes:
         try:
             from . import cirfile as _cirfile
             from . import schematic as _schematic
             nets = _schematic.compute_nets(_cirfile.parse_cir(text))
             seen_pos: set[tuple[int, int]] = set()
-            wire_ends = [b for a, b in circuit["wires"]]
             for net in nets["nets"]:
                 if net.get("predicted_node") is None or not net["pins"] \
                         or net.get("ground"):
                     continue  # GUI shows no node circle for ground (0)
                 pin_set = {tuple(p["xy"]) for p in net["pins"]}
-                # GUI puts the number at the wire *end* pin when the
-                # net's pins are joined by a wire, else at the first pin.
-                pos = next((b for b in wire_ends if b in pin_set),
+                pos = next((p for p in ordered_pins if p in pin_set),
                            tuple(net["pins"][0]["xy"]))
                 if pos in seen_pos:
                     continue
                 seen_pos.add(pos)
+                offset = node_offsets.get((net["predicted_node"], pos[0], pos[1]))
+                if offset:
+                    pos = (pos[0] + offset[0], pos[1] + offset[1])
                 node_markers.append((str(net["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
-    # Red dots only at wire-wire junctions: the GUI shows no
-    # Pin Connection dot at a wire end meeting a component pin.
+    # Red junction dots, measured on GUI screenshots (zoom 1.875,
+    # dot diameter 12-13 screen px = ~6.7 schematic units): a dot is
+    # drawn where >= 3 wire segments meet, or where exactly 2 meet at
+    # a component pin (except Macro pins, e.g. DClock).  Plain
+    # corners and single-wire pins get no dot.
     endpoint_count: dict[tuple[int, int], int] = {}
     for a, b in circuit["wires"]:
         endpoint_count[a] = endpoint_count.get(a, 0) + 1
         endpoint_count[b] = endpoint_count.get(b, 0) + 1
+    pin_positions = set(ordered_pins)
+    junction_points: list[tuple[float, float]] = []
     for pos, count in endpoint_count.items():
-        if count >= 2:
+        if count >= 3 or (count == 2 and pos in pin_positions
+                          and pos not in macro_pin_positions):
             junction_points.append(pos)
 
     # Bounding box.
@@ -430,14 +472,16 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
     for x, y in junction_points:
         cx, cy = S((x, y))
-        r = max(4, 6 * scale)
+        # GUI dot diameter 12-13 screen px at zoom 1.875 = 6.7 units.
+        r = max(2, 3.4 * scale)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=junction_color)
-    # Node numbers as in the GUI (measured on a GUI screenshot:
-    # ~12x13 schematic px, thin magenta outline, small digit).
+    # Node numbers as in the GUI (measured on GUI screenshots:
+    # 24x26 screen px at zoom 1.875 = 12.8x13.9 schematic units,
+    # thin magenta outline, digit in Arial Height=-11).
     node_font = _font(11 * scale if scale >= 2 else 11)
     for number, (x, y) in node_markers:
         cx, cy = S((x, y))
-        rx, ry = 6 * scale, 7 * scale
+        rx, ry = 6.4 * scale, 6.95 * scale
         draw.rounded_rectangle([cx - rx, cy - ry, cx + rx, cy + ry],
                                radius=int(min(rx, ry) * 0.45), fill="white",
                                outline=node_color, width=max(1, scale))
@@ -448,7 +492,9 @@ def render_schematic(text: str, *, scale: int = 2,
         except Exception:  # noqa: BLE001 - fallback placement
             draw.text((cx - 3 * scale, cy - 5 * scale), number,
                       fill=node_color, font=node_font)
-    font = _font(16 * scale if scale >= 2 else 16)
+    # Attribute/Grid text: Height=-12 in the [Page] settings, i.e.
+    # an em of ~12 schematic units (measured on GUI screenshots).
+    font = _font(12 * scale if scale >= 2 else 12)
     for text, (x, y), color in texts:
         draw.text(S((x, y)), text, fill=color, font=font)
     import io

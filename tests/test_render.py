@@ -80,3 +80,51 @@ def test_render_empty():
     except ValueError:
         return
     raise AssertionError("expected ValueError")
+
+
+def _red_blobs(data):
+    from collections import deque
+    from io import BytesIO
+
+    from PIL import Image
+    px = Image.open(BytesIO(data)).convert("RGB")
+    w, h = px.size
+    red = [[px.getpixel((x, y))[0] > 200 and px.getpixel((x, y))[1] < 80
+            and px.getpixel((x, y))[2] < 80 for x in range(w)] for y in range(h)]
+    seen = [[False] * w for _ in range(h)]
+    blobs = 0
+    for y in range(h):
+        for x in range(w):
+            if red[y][x] and not seen[y][x]:
+                blobs += 1
+                q = deque([(y, x)])
+                seen[y][x] = True
+                while q:
+                    cy, cx = q.popleft()
+                    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        ny, nx = cy + dy, cx + dx
+                        if 0 <= ny < h and 0 <= nx < w and red[ny][nx] and not seen[ny][nx]:
+                            seen[ny][nx] = True
+                            q.append((ny, nx))
+    return blobs
+
+
+def test_junction_dots_only_at_t_and_degree2_pins():
+    # (224,300): 3 wires -> dot. (248,200): Plus pin, 2 wires -> dot.
+    # (200,300): Ground pin, 2 wires -> dot.
+    # (248,300), (224,200): corner / single end -> no dot.
+    cir = CIR.replace("Rot=1", "Rot=0").replace("""[Wire]
+Pxs=200,248,200,300""", """[Wire]
+Pxs=200,200,200,300
+[Wire]
+Pxs=248,200,248,300
+[Wire]
+Pxs=248,200,300,200
+[Wire]
+Pxs=200,300,224,300
+[Wire]
+Pxs=224,300,248,300
+[Wire]
+Pxs=224,200,224,300""")
+    data, _info = render_schematic(cir, scale=2)
+    assert _red_blobs(data) == 3
