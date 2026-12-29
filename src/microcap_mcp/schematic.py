@@ -808,7 +808,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
 # corner).  [Schematic] Scale does not affect the view.  A missing
 # or (0,0) SB 3 makes the GUI use its own default view, ignoring
 # Scale 3, so both fields are always written.
-_VIEW_K = 1.28
+_VIEW_K = 1.30
 
 
 def _set_view(text: str, scale3: float, sb: tuple[int, int]) -> str:
@@ -878,15 +878,15 @@ def _view_for_bbox(bbox: tuple[int, int, int, int],
     """(Scale 3, SB 3) that shows the bbox in the drawing area.
 
     Drawing area = screen minus the component sidebar (~250 px) and
-    toolbars/status (~460 px vertically).  Without an explicit scale,
-    the zoom fits the bbox with 5% headroom.  The pan centres the
+    toolbars/status (~470 px vertically).  Without an explicit scale,
+    the zoom fits the bbox with 10% headroom.  The pan centres the
     bbox in the visible schematic rect, clamped to >= 0.
     """
     min_x, min_y, max_x, max_y = bbox
     width, height = max_x - min_x, max_y - min_y
-    draw_w, draw_h = screen[0] - 250, screen[1] - 460
+    draw_w, draw_h = screen[0] - 250, screen[1] - 470
     if scale3 is None:
-        k = min(draw_w / max(width, 1), draw_h / max(height, 1)) * 0.95
+        k = min(draw_w / max(width, 1), draw_h / max(height, 1)) * 0.90
         scale3 = _VIEW_K / k
     scale3 = min(max(scale3, 0.25), 3.0)
     k = _VIEW_K / scale3
