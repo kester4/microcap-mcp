@@ -393,7 +393,7 @@ def render_schematic(text: str, *, scale: int = 2,
     for _t, (x, y), _c in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
     for _n, (x, y) in node_markers:
-        xs += [x - 14, x + 14]; ys += [y - 13, y + 13]
+        xs += [x - 8, x + 8]; ys += [y - 8, y + 8]
     for x, y in junction_points:
         xs += [x - 5, x + 5]; ys += [y - 5, y + 5]
     if not xs:
@@ -432,21 +432,21 @@ def render_schematic(text: str, *, scale: int = 2,
         cx, cy = S((x, y))
         r = max(4, 6 * scale)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=junction_color)
-    # Node numbers as in the GUI: white rounded rectangle, magenta
-    # outline, magenta digit centred on the pin.
-    node_font = _font(17 * scale if scale >= 2 else 17)
+    # Node numbers as in the GUI (measured on a GUI screenshot:
+    # ~12x13 schematic px, thin magenta outline, small digit).
+    node_font = _font(11 * scale if scale >= 2 else 11)
     for number, (x, y) in node_markers:
         cx, cy = S((x, y))
-        rx, ry = 12 * scale, 11 * scale
+        rx, ry = 6 * scale, 7 * scale
         draw.rounded_rectangle([cx - rx, cy - ry, cx + rx, cy + ry],
-                               radius=int(min(rx, ry) * 0.55), fill="white",
-                               outline=node_color, width=max(2, 2 * scale))
+                               radius=int(min(rx, ry) * 0.45), fill="white",
+                               outline=node_color, width=max(1, scale))
         try:
             bbox = draw.textbbox((0, 0), number, font=node_font)
             draw.text((cx - (bbox[2] - bbox[0]) / 2, cy - (bbox[3] - bbox[1]) / 2 - bbox[1]),
                       number, fill=node_color, font=node_font)
         except Exception:  # noqa: BLE001 - fallback placement
-            draw.text((cx - 5 * scale, cy - 8 * scale), number,
+            draw.text((cx - 3 * scale, cy - 5 * scale), number,
                       fill=node_color, font=node_font)
     font = _font(16 * scale if scale >= 2 else 16)
     for text, (x, y), color in texts:
