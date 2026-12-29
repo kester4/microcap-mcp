@@ -35,6 +35,23 @@ def _install():
     return detect_install()
 
 
+def _normalize_wires(wires: list | None) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """Accept wires as [[x1, y1], [x2, y2]] or flat [x1, y1, x2, y2]."""
+    out: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for w in wires or []:
+        try:
+            if len(w) == 4 and all(isinstance(v, (int, float)) for v in w):
+                a, b = (int(w[0]), int(w[1])), (int(w[2]), int(w[3]))
+            else:
+                (a, b) = ((int(w[0][0]), int(w[0][1])),
+                          (int(w[1][0]), int(w[1][1])))
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"wire {w!r} must be [[x1, y1], [x2, y2]] or [x1, y1, x2, y2]") from exc
+        out.append((a, b))
+    return out
+
+
 def _component_from_dict(d: dict) -> Component:
     return Component(
         kind=d.get("kind", "raw"),
@@ -129,14 +146,38 @@ def microcap_search_models(query: str, limit: int = 20) -> dict:
 
 @mcp.tool()
 def microcap_read_circuit(path: str) -> dict:
-    """Parse an existing .cir or .ckt circuit file into a structured summary."""
+    """Parse an existing .cir or .ckt circuit file into a structured summary.
+
+    For .cir files the result also includes "nets": pin groups joined
+    by wires (from microcap_schematic_nets), so waveform nodes can be
+    identified by part/pin names instead of probing node numbers.
+    """
     p = Path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {path}"}
     text = p.read_text(errors="ignore")
     if p.suffix.lower() == ".cir":
-        return {"ok": True, "kind": "schematic", **cirfile.parse_cir(text)}
+        parsed = cirfile.parse_cir(text)
+        return {"ok": True, "kind": "schematic", **parsed,
+                "nets": schematic.compute_nets(parsed)}
     return {"ok": True, "kind": "spice", **parse_spice_text(text)}
+
+
+@mcp.tool()
+def microcap_schematic_nets(path: str) -> dict:
+    """Group a .cir file's component pins into electrical nets.
+
+    Pins joined by wires (or sharing a coordinate) form one net.
+    Micro-Cap assigns node numbers only at run time, so nets carry
+    part/pin names and pixel coordinates, not node numbers.  Ground
+    nets are flagged.  Use this to see which pins share a node before
+    choosing waveform expressions.
+    """
+    p = Path(path)
+    if not p.is_file() or p.suffix.lower() != ".cir":
+        return {"ok": False, "error": f"expected an existing .cir file: {path}"}
+    parsed = cirfile.parse_cir(p.read_text(errors="ignore"))
+    return {"ok": True, "path": str(p), **schematic.compute_nets(parsed)}
 
 
 # ------------------------------------------------------------- creation
@@ -191,10 +232,12 @@ def microcap_create_schematic(
     The first item should be a source; its origin pin is grounded
     automatically.  shunts are placed below the chain, grounded via
     their far pin.  model_lines: only custom models (e.g. SIN sources,
-    $GENERIC).  .MODEL lines for library parts (2N2222, LF155A, ...)
-    are dropped automatically — Micro-Cap resolves those from the
-    binary .lbr libraries, and inlining a text .lib definition would
-    override it with different parameters.  analysis_limits: {"transient":
+    $GENERIC).  Device .MODEL lines for library parts (2N2222,
+    LF155A, ...) are dropped automatically — Micro-Cap resolves those
+    from the binary .lbr libraries, and inlining a text .lib
+    definition would override it with different parameters.  SIN/PULSE
+    source models are always kept, including library names like 60HZ.
+    analysis_limits: {"transient":
     {"tstop": "10m", "npts": 51}, "ac": {"fmin": 1, "fmax": "100k",
     "npts": 101}} — transient/ac/dc entries may carry "waveforms":
     a list of expressions for multi-curve plots.  "dynamicac" /
@@ -234,8 +277,9 @@ def microcap_create_schematic_free(
     Use this for layouts that are not a horizontal chain (vertical
     sources, ground buses, multi-pin parts).  Component items:
     {"name": "Resistor", "part": "R1", "px": [x, y], "rot": 0,
-    "value": "1k", "model": ..., "package": ...}.  Pin positions for
-    any component type come from microcap_component_pins; wire
+    "value": "1k", "model": ..., "package": ...}.  Wires accept both
+    [[x1, y1], [x2, y2]] and flat [x1, y1, x2, y2].  Pin positions
+    for any component type come from microcap_component_pins; wire
     endpoints must land exactly on pin positions, and ground-bus
     segments should be split at every drop point (a wire ending in
     the interior of another wire is not reliably connected).  Items
@@ -256,21 +300,29 @@ def microcap_create_schematic_free(
     VofV/IofV/LF*/Z* are 4-pin (output pair at +48 px, input pair
     at the origin, pairs 48 px apart vertically) — use
     microcap_component_pins for their wire endpoints.  model_lines:
-    only custom models; .MODEL lines for library parts are dropped
-    automatically in favour of the binary .lbr definitions (see
-    microcap_create_schematic).  analysis_limits
+    custom models; device .MODEL lines for library parts (2N2222,
+    LF155A) are dropped in favour of the binary .lbr definitions,
+    but SIN/PULSE source models are always kept, including library
+    names like 60HZ, so ".MODEL 60HZ SIN (A=100m F=600)" overrides
+    the library default.  analysis_limits
     transient/ac/dc may carry "waveforms": a list of expressions
     plotted as separate curves, e.g. ["v(V1)", "v(R1)"] or
-    ["v(OUT)", "ph(v(OUT))"].  A "dc" entry needs "source" (the sweep
-    variable, e.g. "V1") or the batch run fails with
+    ["v(OUT)", "ph(v(OUT))"], and "yrng": "max,min" plot range
+    (transient default "80,-80").  A "dc" entry needs "source" (the
+    sweep variable, e.g. "V1") or the batch run fails with
     "Error Source not found".  "dynamicac"/"dynamicdc" set GUI
-    Dynamic analysis limits.
+    Dynamic analysis limits.  After building, call
+    microcap_schematic_nets on the result to see which pins share
+    a node before choosing waveform node numbers.
     stepping: {"name": "C1", "from": "1u", "to": "101u", "value": "10u"}.
     """
     inst = _install()
     if not inst.found:
         return {"ok": False, "error": "Micro-Cap installation not found"}
-    wire_list = [(tuple(a), tuple(b)) for a, b in (wires or [])]
+    try:
+        wire_list = _normalize_wires(wires)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     try:
         result = schematic.build_schematic_free(
             inst, title, components, wire_list, analysis_limits, model_lines,
@@ -291,6 +343,9 @@ def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
     Derived from the [compdef] Pin offsets of a matching example
     .cir (scale 8 px/unit, Rot transforms the offset).  Use the
     result to place [Wire] endpoints when building a schematic.
+    Two-terminal parts are horizontal at rot 0/2 (far pin ±48 px in
+    x) and vertical at rot 1/3 (far pin +48/-48 px in y); pass rot
+    explicitly — the default rot 0 never gives vertical pins.
     """
     inst = _install()
     if not inst.found or not inst.data_dir:
@@ -398,7 +453,9 @@ def microcap_run_transient(
 
     For .ckt files the .TRAN/.PRINT directives are appended to a
     copy in the workdir before running.  For .cir files the stored
-    [Limits] are used.
+    [Limits] are used and print_expressions is ignored; waveform
+    data for .cir runs is plot-only (.TNO has no waveform table),
+    so read values from the returned plot image / operating point.
     """
     return _run_spice_analysis(path, "transient", {"printstep": printstep, "tstop": tstop,
                                                    "npts": npts, "temp": temp},
@@ -515,7 +572,11 @@ def microcap_run_worst_case(path: str, output_expression: str,
 
 @mcp.tool()
 def microcap_parse_numeric(path: str) -> dict:
-    """Parse an existing .TNO/.ANO/.DNO/.DDNO/.DANO numeric output file."""
+    """Parse an existing .TNO/.ANO/.DNO/.DDNO/.DANO numeric output file.
+
+    "has_waveform_table" is False for .cir batch runs (operating
+    point only); waveform values then come from the plot image.
+    """
     p = Path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {path}"}

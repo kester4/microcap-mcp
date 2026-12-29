@@ -259,6 +259,19 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
     return src[:idx] + insert + src[idx:]
 
 
+def _is_source_model_line(line: str) -> bool:
+    """True for .MODEL lines defining a source waveform (SIN/PULSE).
+
+    Source models carry the user-intended waveform parameters
+    (A/F, period, ...); the library default for a name like 60HZ is
+    only a placeholder, so a custom definition must override it.
+    Device models (NPN, D, ...) are different: inlining a text .lib
+    copy would override the binary library's parameters.
+    """
+    return bool(re.match(
+        r"\s*\.MODEL\s+\S+(?:\s+AKO:\S+)?\s+(?:SIN|PULSE)\b", line, re.I))
+
+
 def _filter_binary_models(model_lines: list[str] | None,
                           install: MicroCapInstall) -> tuple[list[str] | None, list[str]]:
     """Drop .MODEL lines whose name lives in a binary (.lbr) library.
@@ -266,15 +279,18 @@ def _filter_binary_models(model_lines: list[str] | None,
     In a .cir, a MODEL attribute alone resolves against the binary
     libraries (e.g. 2N2222, LF155A).  Inlining a .MODEL copied from a
     text .lib (e.g. cs.lib 2N2222, IS=2.2f) overrides it with
-    different parameters.  Custom models (SIN sources, $GENERIC)
-    are kept.
+    different parameters.  Custom models ($GENERIC) are kept, and
+    SIN/PULSE source models are always kept even when their name
+    (e.g. 60HZ) exists in a binary library, because the custom
+    A/F parameters are the point of the line.
     """
     if not model_lines:
         return model_lines, []
     kept, dropped = [], []
     for line in model_lines:
         m = re.match(r"\s*\.MODEL\s+(\S+)", line, re.I)
-        if m and catalog.model_in_binary_library(install, m.group(1)):
+        if m and not _is_source_model_line(line) \
+                and catalog.model_in_binary_library(install, m.group(1)):
             dropped.append(line)
         else:
             kept.append(line)
@@ -546,7 +562,8 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             out = _set_waveforms(
                 out, "Transient", "T",
                 lim.get("waveforms") or [f"v({plot_part})"],
-                f"{lim.get('tstop', '10m')},0", "80,-80",
+                f"{lim.get('tstop', '10m')},0",
+                lim.get("yrng", "80,-80"),
             )
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
@@ -561,6 +578,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 out, "AC", "F",
                 lim.get("waveforms") or [f"v({plot_part})"],
                 xrng=f"{fmax},{fmin}",
+                yrng=lim.get("yrng"),
             )
         if "dc" in analysis_limits:
             lim = analysis_limits["dc"]
@@ -579,6 +597,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
                 out, "DC", "DCINPUT1",
                 lim.get("waveforms") or [f"v({plot_part})"],
                 xrng=f"{lim.get('stop', 5)},{lim.get('start', 0)}",
+                yrng=lim.get("yrng"),
             )
         if "dynamicac" in analysis_limits:
             lim = analysis_limits["dynamicac"]
@@ -695,3 +714,90 @@ def build_schematic_free(
     out = _finish(out, analysis_limits, model_lines, plot_part, stepping)
     return {"text": out, "template": str(template), "components": components,
             "wires": wires, "dropped_model_lines": dropped}
+
+
+def compute_nets(parsed: dict) -> dict:
+    """Group component pins into electrical nets from wires + compdefs.
+
+    *parsed* is cirfile.parse_cir() output.  Pin positions come from
+    the file's own [compdef] Pin entries (same geometry as
+    pin_positions).  Two pins share a net when a wire endpoint lands
+    on both coordinates, or when they share a coordinate directly.
+    Components without a compdef (Ground, ...) use their Px origin
+    as a single pseudo-pin.  Micro-Cap assigns node numbers at run
+    time, so nets are returned without numbers; use the pin/part
+    names to pick waveforms (e.g. v(<part>) or a node found from
+    operating-point voltages).
+    """
+    defs: dict[str, list[tuple[str, int, int]]] = {}
+    for cd in parsed.get("compdefs", []):
+        if cd.get("name"):
+            defs[cd["name"]] = [(p["name"], p["x"], p["y"]) for p in cd.get("pins", [])]
+
+    parent: dict[tuple[int, int], tuple[int, int]] = {}
+
+    def find(p):
+        parent.setdefault(p, p)
+        while parent[p] != p:
+            parent[p] = parent[parent[p]]
+            p = parent[p]
+        return p
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    pin_by_coord: dict[tuple[int, int], list[dict]] = {}
+    for comp in parsed.get("components", []):
+        px_raw = comp.get("px") or ""
+        try:
+            px = tuple(int(v) for v in px_raw.split(",")[:2])  # type: ignore[assignment]
+        except (ValueError, TypeError):
+            continue
+        if len(px) != 2:
+            continue
+        rot = 0
+        try:
+            rot = int(comp.get("rot") or 0)
+        except (TypeError, ValueError):
+            rot = 0
+        part = (comp.get("attrs") or {}).get("PART", "")
+        entries = defs.get(comp.get("name") or "", [])
+        if not entries:
+            entries = [("origin", 0, 0)]
+        for pin_name, x, y in entries:
+            pos = pin_position(px, rot, (x, y))
+            pin_by_coord.setdefault(pos, []).append(
+                {"part": part, "name": comp.get("name"), "pin": pin_name, "xy": list(pos)})
+
+    wire_endpoints: set[tuple[int, int]] = set()
+    for wire in parsed.get("wires", []):
+        raw = wire.get("Pxs") or wire.get("Grids") or ""
+        try:
+            nums = [int(v) for v in raw.split(",") if v.strip() != ""]
+        except ValueError:
+            continue
+        if len(nums) >= 4:
+            union((nums[0], nums[1]), (nums[2], nums[3]))
+            wire_endpoints.update(((nums[0], nums[1]), (nums[2], nums[3])))
+
+    # Pins at the same coordinate belong to the same net.
+    for pos in pin_by_coord:
+        find(pos)
+
+    grouped: dict[tuple[int, int], list[dict]] = {}
+    for pos, pins in pin_by_coord.items():
+        grouped.setdefault(find(pos), []).extend(pins)
+
+    nets: list[dict] = []
+    unconnected: list[dict] = []
+    for root in sorted(grouped, key=lambda r: min(p["xy"] for p in grouped[r])):
+        pins = sorted(grouped[root], key=lambda p: (p["xy"], p["part"], p["pin"]))
+        is_ground = any(p["name"] == "Ground" for p in pins)
+        # A lone pin no wire endpoint touches is unconnected.
+        if len(pins) == 1 and not is_ground and root not in wire_endpoints:
+            unconnected.extend(pins)
+            continue
+        nets.append({"ground": is_ground, "pins": pins})
+    return {"nets": nets, "unconnected_pins": unconnected}

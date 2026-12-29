@@ -223,10 +223,15 @@ def parse_device_tables(text: str) -> list[dict]:
 
 
 def parse_numeric_output(text: str) -> dict:
+    # .cir batch runs write only operating-point data to .TNO/.ANO;
+    # the interpolated waveform table appears only for .ckt .PRINT
+    # runs, so waveform_table is None for schematics (use the plot).
+    waveform = parse_waveform_table(text)
     return {
         "header": parse_header(text),
         "limits": parse_limits(text),
-        "waveform_table": parse_waveform_table(text),
+        "waveform_table": waveform,
+        "has_waveform_table": waveform is not None,
         "operating_point_voltages": parse_operating_point_voltages(text),
         "operating_point_digital_states": parse_digital_states(text),
         "ac_voltages": parse_ac_voltages(text),

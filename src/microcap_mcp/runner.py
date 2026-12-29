@@ -51,17 +51,24 @@ def build_batch_lines(
     analyses: list[str],
     defs: list[dict] | None = None,
     nof: str | None = None,
-    image_output: str = "plot.jpg",
+    image_output: str | dict[str, str] = "plot.jpg",
     wc_output: str | None = None,
     pages: dict[str, str] | None = None,
 ) -> list[str]:
-    """One batch line per analysis, each ending with /IA."""
+    """One batch line per analysis, each ending with /IA.
+
+    image_output may be a single filename (all analyses share it) or
+    a dict keyed by analysis name so multi-analysis runs keep one
+    plot file per analysis instead of overwriting each other.
+    """
     lines: list[str] = []
     for analysis in analyses:
         flag = ANALYSIS_FLAGS.get(analysis.lower())
         if not flag:
             raise ValueError(f"unsupported batch analysis: {analysis}")
         page = (pages or {}).get(analysis.lower(), "Main")
+        output = image_output.get(analysis.lower(), "plot.jpg") \
+            if isinstance(image_output, dict) else image_output
         parts = [circuit_name]
         for d in defs or []:
             parts.append(f'/DEF "{d["name"]} {d["value"]}"')
@@ -72,7 +79,7 @@ def build_batch_lines(
             if not wc_output:
                 raise ValueError("worst_case analysis requires wc_output (expression)")
             parts.append(f"/Output={wc_output}")
-        parts.append(f'/IA Page="{page}" Output="{image_output}"')
+        parts.append(f'/IA Page="{page}" Output="{output}"')
         lines.append(" ".join(parts))
     return lines
 
@@ -117,9 +124,16 @@ def run_batch(
     workdir = circuit_path.parent
     batch_name = f"{circuit_path.stem}_batch.bat"
     batch_path = workdir / batch_name
-    image_output = f"{circuit_path.stem}_plot.jpg"
+    # One plot file per analysis when running several, so later
+    # analyses do not overwrite earlier plots.
+    if len(analyses) > 1:
+        image_outputs: str | dict[str, str] = {
+            a.lower(): f"{circuit_path.stem}_{a.lower()}_plot.jpg" for a in analyses
+        }
+    else:
+        image_outputs = f"{circuit_path.stem}_plot.jpg"
     pages = _apage_names(circuit_path) if circuit_path.suffix.lower() == ".cir" else {}
-    lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_output, wc_output, pages)
+    lines = build_batch_lines(circuit_path.name, analyses, defs, nof, image_outputs, wc_output, pages)
     batch_path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     args = [str(install.exe)]
     if save_analysis:
@@ -153,7 +167,13 @@ def run_batch(
             }
         else:
             outputs[analysis] = {"file": None, "parsed": None}
-    image_file = _find_output_file(workdir, Path(image_output).stem, "jpg")
+    images: dict[str, str | None] = {}
+    for analysis in analyses:
+        name = image_outputs[analysis.lower()] if isinstance(image_outputs, dict) \
+            else image_outputs
+        found = _find_output_file(workdir, Path(name).stem, "jpg")
+        images[analysis] = str(found) if found else None
+    first_image = next((v for v in images.values() if v), None)
     ok = (not timed_out) and bool(doc.get("simulations")) and not doc.get("errors")
     return {
         "ok": ok,
@@ -165,5 +185,6 @@ def run_batch(
         "doc_file": str(doc_path) if doc_path.is_file() else None,
         "doc": doc,
         "outputs": outputs,
-        "image": str(image_file) if image_file else None,
+        "images": images,
+        "image": first_image,
     }

@@ -87,6 +87,81 @@ def test_filter_binary_models_drops_library_definitions(tmp_path):
     assert dropped == [".MODEL 2N2222 NPN (IS=2.20f)"]
 
 
+def test_filter_binary_models_keeps_source_models_with_library_names(tmp_path):
+    # Regression (task 01): 60HZ exists in utility.lbr, but a custom
+    # SIN definition must override the library default, not be dropped.
+    from microcap_mcp.config import MicroCapInstall
+    (tmp_path / "utility.lbr").write_bytes(b"\x00 60HZ \x00 PULSE1 \x00 LF155A")
+    inst = MicroCapInstall(library_dir=tmp_path)
+    kept, dropped = schematic._filter_binary_models(
+        [".MODEL 60HZ SIN (A=100m F=600)",
+         ".MODEL 60hz SIN (A=1 F=50)",
+         ".MODEL PULSE1 PULSE (V1=0 V2=5)",
+         ".MODEL LF155A OPA (GBW=1M)"], inst)
+    assert kept == [".MODEL 60HZ SIN (A=100m F=600)",
+                    ".MODEL 60hz SIN (A=1 F=50)",
+                    ".MODEL PULSE1 PULSE (V1=0 V2=5)"]
+    assert dropped == [".MODEL LF155A OPA (GBW=1M)"]
+
+
+def test_finish_yrng_override():
+    text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
+            "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
+            "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
+    out = schematic._finish(text, {"transient": {"tstop": "10m", "yrng": "10,-10"}}, None, "R1")
+    assert "YRng=10,-10" in out
+    assert "XRng=10m,0" in out
+
+
+def test_compute_nets_from_parse():
+    from microcap_mcp.cirfile import parse_cir
+    text = """[compdef]
+Name=Resistor
+PinCnt=2
+Pin="Minus",0,0
+Pin="Plus",6,0
+
+[compdef]
+Name=Capacitor
+PinCnt=2
+Pin="Minus",0,0
+Pin="Plus",6,0
+
+[Comp]
+Name=Resistor
+Px=100,200
+
+[Attr]
+ON=0,0,PART
+V=R1
+
+[Comp]
+Name=Capacitor
+Px=200,200
+
+[Attr]
+ON=0,0,PART
+V=C1
+
+[Comp]
+Name=Ground
+Px=100,248
+
+[Wire]
+Pxs=100,200,200,200
+
+[Wire]
+Pxs=100,200,100,248
+"""
+    nets = schematic.compute_nets(parse_cir(text))
+    # Both wires meet at R1's origin pin, so R1 Minus, C1 Minus and
+    # the Ground origin form one net.
+    ground_net = [n for n in nets["nets"] if n["ground"]]
+    assert ground_net and {p["part"] for p in ground_net[0]["pins"]} == {"R1", "C1", ""}
+    # Far pins (148, 200) and (248, 200) have no wire endpoint.
+    assert [p["part"] for p in nets["unconnected_pins"]] == ["R1", "C1"]
+
+
 def test_dclock_template_has_no_embedded_macro_sections():
     # Regression: templates with embedded Type=Macro sections (e.g.
     # BASEBAND's Section=1 DClock definition) lose the macro

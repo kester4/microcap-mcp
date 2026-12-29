@@ -8,6 +8,27 @@ def test_batch_line_ends_with_image_command():
     assert lines[1].endswith('/A /IA Page="Main" Output="plot.jpg"')
 
 
+def test_batch_lines_per_analysis_image_output():
+    lines = build_batch_lines(
+        "lab.cir", ["transient", "ac"],
+        image_output={"transient": "lab_transient_plot.jpg",
+                      "ac": "lab_ac_plot.jpg"})
+    assert 'Output="lab_transient_plot.jpg"' in lines[0]
+    assert 'Output="lab_ac_plot.jpg"' in lines[1]
+
+
+def test_normalize_wires_accepts_flat_and_pairs():
+    from microcap_mcp.server import _normalize_wires
+    assert _normalize_wires([[[100, 200], [148, 200]]]) == [((100, 200), (148, 200))]
+    assert _normalize_wires([[100, 200, 148, 200]]) == [((100, 200), (148, 200))]
+    try:
+        _normalize_wires([[100, 200]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for malformed wire")
+
+
 def test_wc_requires_output():
     try:
         build_batch_lines("x.cir", ["wc"])
