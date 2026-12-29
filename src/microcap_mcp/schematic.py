@@ -607,8 +607,9 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
     if analysis_limits:
         if "transient" in analysis_limits:
             lim = analysis_limits["transient"]
+            tstop = lim.get("tstop", lim.get("tmax", "10m"))
             out = _set_limits(out, "Transient", {
-                "TMax": str(lim.get("tstop", "10m")),
+                "TMax": str(tstop),
                 "TStep": str(lim.get("tstep", 0)),
                 "NPts": str(lim.get("npts", 51)),
                 "Temp": str(lim.get("temp", 27)),
@@ -616,7 +617,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             out = _set_waveforms(
                 out, "Transient", "T",
                 lim.get("waveforms") or [f"v({plot_part})"],
-                f"{lim.get('tstop', '10m')},0",
+                f"{tstop},0",
                 lim.get("yrng", "80,-80"),
             )
         if "ac" in analysis_limits:
@@ -881,6 +882,7 @@ def compute_nets(parsed: dict) -> dict:
             root_to_net[find(tuple(p["xy"]))] = n
     next_node = 1
     seen_positions: set[tuple[int, int]] = set()
+    unconnected_node: dict[tuple[int, int], int] = {}
     for comp in parsed.get("components", []):
         px_raw = comp.get("px") or ""
         try:
@@ -902,6 +904,7 @@ def compute_nets(parsed: dict) -> dict:
             if net is None:
                 # Unconnected pin: still occupies a node number in
                 # pin order (e.g. floating PREB/CLRB before CLKB).
+                unconnected_node[pos] = next_node
                 next_node += 1
             elif net.get("predicted_node") is None:
                 if net["ground"]:
@@ -911,6 +914,8 @@ def compute_nets(parsed: dict) -> dict:
                     next_node += 1
     for n in nets:
         n.setdefault("predicted_node", None)
+    for pin in unconnected:
+        pin["predicted_node"] = unconnected_node.get(tuple(pin["xy"]))
     return {"nets": nets, "unconnected_pins": unconnected,
             "node_numbering": "predicted by first-appearance scan of "
             "components/pins; verify against the run's DC operating "

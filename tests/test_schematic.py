@@ -104,6 +104,14 @@ def test_filter_binary_models_keeps_source_models_with_library_names(tmp_path):
     assert dropped == [".MODEL LF155A OPA (GBW=1M)"]
 
 
+def test_finish_tmax_alias():
+    text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
+            "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
+            "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
+    out = schematic._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
+    assert "TMax=150n" in out and "XRng=150n,0" in out
+
+
 def test_finish_yrng_override():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
@@ -224,6 +232,9 @@ Pxs=328,360,328,360
     nets2 = schematic.compute_nets(parse_cir(text2))
     by_node = {n["predicted_node"]: n for n in nets2["nets"]}
     assert by_node[3]["pins"][0]["pin"] == "CLKB"
+    # Floating PREB/CLRB carry their own predicted numbers (1, 2).
+    assert {p["pin"]: p["predicted_node"] for p in nets2["unconnected_pins"]} == {
+        "PREB": 1, "CLRB": 2}
 
 
 def test_compute_nets_predicted_node_numbers():
