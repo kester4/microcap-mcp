@@ -282,7 +282,11 @@ def microcap_create_schematic_free(
     built in — DATA has none); wire to that pin, not to Px.
     Digital items accept "timing_model"/"io_model" (model names,
     defaults D0_GATE/IO_STD) and numeric "mntymxdly"/"io_level"
-    (default 0).  Wires accept both
+    (default 0).  Stim1: pass "digital": True plus
+    "attrs": [["FORMAT", "1"], ["COMMAND", "CLEAR1"]] and put the
+    whole ".DEFINE CLEAR1" block (header + body lines) in
+    model_lines.  "attrs" is a list of [key, value] pairs appended
+    verbatim after the standard attributes.  Wires accept both
     [[x1, y1], [x2, y2]] and flat [x1, y1, x2, y2].  Pin positions
     for any component type come from microcap_component_pins; wire
     endpoints must land exactly on pin positions, and ground-bus

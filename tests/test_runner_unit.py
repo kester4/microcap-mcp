@@ -1,11 +1,13 @@
-from microcap_mcp.runner import build_batch_lines
+from pathlib import Path
+
+from microcap_mcp.runner import _apage_names, build_batch_lines
 
 
 def test_batch_line_ends_with_image_command():
     lines = build_batch_lines("rc.ckt", ["transient", "ac"],
                               defs=[{"name": "IND", "value": "1"}], nof="rc_out")
-    assert lines[0] == 'rc.ckt /DEF "IND 1" /NOF "rc_out" /T /IA Page="Main" Output="plot.jpg"'
-    assert lines[1].endswith('/A /IA Page="Main" Output="plot.jpg"')
+    assert lines[0] == 'rc.ckt /DEF "IND 1" /NOF "rc_out" /T /IA Page="MAIN" Output="plot.jpg"'
+    assert lines[1].endswith('/A /IA Page="MAIN" Output="plot.jpg"')
 
 
 def test_batch_lines_per_analysis_image_output():
@@ -35,6 +37,17 @@ def test_wc_requires_output():
     except ValueError:
         return
     raise AssertionError("expected ValueError")
+
+
+def test_apage_names_with_blank_lines(tmp_path):
+    p = tmp_path / "x.cir"
+    p.write_text(
+        '[APage]\n\nAnalysis=Transient\n\nName="MAIN"\n\n\n'
+        '[APage]\nAnalysis=AC\nName="MAIN"\n', encoding="utf-8")
+    assert _apage_names(p) == {"transient": "MAIN", "ac": "MAIN"}
+    lines = build_batch_lines("x.cir", ["transient"],
+                              pages=_apage_names(p))
+    assert 'Page="MAIN"' in lines[0]
 
 
 def test_unknown_analysis():

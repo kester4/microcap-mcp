@@ -39,11 +39,12 @@ EXT_BY_FLAG = {"/T": "TNO", "/A": "ANO", "/D": "DNO", "/HD": "HNO",
 def analysis_page_name(circuit_path: Path) -> str:
     if circuit_path.suffix.lower() == ".cir":
         try:
-            parsed = parse_cir(circuit_path.read_text(errors="ignore"))
-            # [APage] entries are not surfaced by parse_cir; default is MAIN
+            pages = _apage_names(circuit_path)
+            if pages:
+                return next(iter(pages.values()))
         except OSError:
             pass
-    return "Main"
+    return "MAIN"
 
 
 def build_batch_lines(
@@ -66,7 +67,7 @@ def build_batch_lines(
         flag = ANALYSIS_FLAGS.get(analysis.lower())
         if not flag:
             raise ValueError(f"unsupported batch analysis: {analysis}")
-        page = (pages or {}).get(analysis.lower(), "Main")
+        page = (pages or {}).get(analysis.lower(), "MAIN")
         output = image_output.get(analysis.lower(), "plot.jpg") \
             if isinstance(image_output, dict) else image_output
         parts = [circuit_name]
@@ -99,7 +100,10 @@ def _apage_names(circuit_path: Path) -> dict[str, str]:
         return {}
     by_analysis = {"transient": "Transient", "ac": "AC", "dc": "DC"}
     pages: dict[str, str] = {}
-    for m in re.finditer(r"\[APage\]\nAnalysis=(\w+)\nName=\"?([^\n\"]+)\"?", text):
+    # .cir files separate entries with blank lines, so allow any
+    # whitespace between the [APage] header and its fields.
+    for m in re.finditer(
+            r"\[APage\]\s*Analysis=(\w+)\s*Name=\"?([^\n\"]+)\"?", text):
         for key, name in by_analysis.items():
             if m.group(1).lower() == name.lower() and key not in pages:
                 pages[key] = m.group(2).strip()

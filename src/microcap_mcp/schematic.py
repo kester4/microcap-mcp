@@ -160,6 +160,17 @@ def _digital_attrs(item: dict) -> list[tuple[str, str]]:
             ("POWER NODE", "$G_DPWR"),
             ("GROUND NODE", "$G_DGND"),
         ]
+    if item.get("name") == "Stim1":
+        # Stim1 is a digital source, not a gate: hand-built files give
+        # it I/O MODEL / TIMESTEP / IO_LEVEL / POWER / GROUND, plus
+        # FORMAT and COMMAND (the latter two come via "attrs").
+        return [
+            ("I/O MODEL", item.get("io_model", "IO_STD")),
+            ("TIMESTEP", _numeric_attr(item, "timestep")),
+            ("IO_LEVEL", _numeric_attr(item, "io_level")),
+            ("POWER NODE", "$G_DPWR"),
+            ("GROUND NODE", "$G_DGND"),
+        ]
     return [
         ("TIMING MODEL", item.get("timing_model", "D0_GATE")),
         ("I/O MODEL", item.get("io_model", "IO_STD")),
