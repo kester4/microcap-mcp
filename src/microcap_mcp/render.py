@@ -21,10 +21,35 @@ from pathlib import Path
 from .cirfile import split_sections, _kv
 from .schematic import ROT_TRANSFORMS
 
-_INK = (0, 0, 128)      # components (blue, as in generated .cir [Page])
-_WIRE = (0, 0, 0)
-_LABEL = (0, 0, 0)
-_GRID = (0, 128, 0)
+_INK = (0, 0, 255)      # components (blue, as in generated .cir [Page])
+_WIRE = (0, 128, 0)     # wires (green)
+_LABEL = (0, 128, 0)    # attribute text (green)
+_GRID = (0, 0, 255)     # grid text (blue)
+_NODE = (255, 0, 255)   # node numbers (magenta)
+_JUNCTION = (255, 0, 0) # pin-connection markers (red)
+
+
+def _hex_color(value: str) -> tuple[int, int, int] | None:
+    m = re.search(r"Color=(#[0-9A-Fa-f]{6})", value)
+    if not m:
+        return None
+    h = m.group(1)[1:]
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def _page_colors(text: str) -> dict[str, tuple[int, int, int]]:
+    """GUI colours from the first [Page] (Index=0) of the .cir."""
+    for name, lines in split_sections(text):
+        if name == "Page" and _kv(lines).get("Index") == "0":
+            out: dict[str, tuple[int, int, int]] = {}
+            for key, value in _kv(lines).items():
+                if key in ("Component Color", "Wire Color", "Attribute Text",
+                           "Grid Text Color", "Node Number", "Pin Connection"):
+                    color = _hex_color(value)
+                    if color:
+                        out[key] = color
+            return out
+    return {}
 
 
 def _nums(s: str) -> list[float]:
@@ -240,10 +265,27 @@ def _font(size: int):
 
 
 def render_schematic(text: str, *, scale: int = 2,
-                     labels: list[dict] | None = None) -> tuple[bytes, dict]:
-    """Render .cir *text* to PNG bytes. Returns (png_bytes, info)."""
+                     labels: list[dict] | None = None,
+                     show_nodes: bool = True) -> tuple[bytes, dict]:
+    """Render .cir *text* to PNG bytes. Returns (png_bytes, info).
+
+    Colours, node-number circles and red pin-connection dots follow
+    the GUI [Page] settings, so the picture resembles a Micro-Cap
+    screenshot of the same .cir (without the GUI chrome and without
+    Dynamic DC annotations — use ``labels`` for measured values).
+    ``show_nodes`` draws predicted node numbers (from
+    schematic.compute_nets); the Current arrows of two-terminal
+    shapes are not drawn, as in GUI screenshots.
+    """
     from PIL import Image, ImageDraw
 
+    colors = _page_colors(text)
+    comp_color = colors.get("Component Color", _INK)
+    wire_color = colors.get("Wire Color", _WIRE)
+    attr_color = colors.get("Attribute Text", _LABEL)
+    grid_color = colors.get("Grid Text Color", _GRID)
+    node_color = colors.get("Node Number", _NODE)
+    junction_color = colors.get("Pin Connection", _JUNCTION)
     shapes = _parse_shapedefs(text)
     circuit = _parse_circuit(text)
     compdefs = {}
@@ -266,26 +308,57 @@ def render_schematic(text: str, *, scale: int = 2,
         shape_name = compdefs.get(comp.get("name") or "")
         if shape_name and shape_name in shapes:
             for op in _expand_shape(shapes[shape_name], shapes, rot, (0, 0), set()):
+                if op[0] == "current":
+                    continue  # not visible in GUI screenshots
                 if op[0] == "text":
-                    texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]), _INK))
+                    texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]), comp_color))
                 else:
-                    ops.append((_shift_op(op, px), _INK))
+                    ops.append((_shift_op(op, px), comp_color))
         else:
             warnings.append(f"no shapedef for {comp.get('name')!r} (part "
                             f"{(comp.get('attrs') or [{}])[0].get('value') if comp.get('attrs') else '?'})")
-            ops.append((("rect", (px[0] - 24, px[1] - 24, px[0] + 24, px[1] + 24)), _INK))
+            ops.append((("rect", (px[0] - 24, px[1] - 24, px[0] + 24, px[1] + 24)), comp_color))
         for attr in comp.get("attrs", []):
             if attr["visible"] and attr["value"]:
-                texts.append((attr["value"], (px[0] + attr["on"][0], px[1] + attr["on"][1]), _LABEL))
+                texts.append((attr["value"], (px[0] + attr["on"][0], px[1] + attr["on"][1]), attr_color))
     for a, b in circuit["wires"]:
-        ops.append((("line", a, b), _WIRE))
+        ops.append((("line", a, b), wire_color))
     for gt in circuit["grid_texts"]:
-        texts.append((gt["text"], gt["px"], _GRID))
+        texts.append((gt["text"], gt["px"], grid_color))
     for lab in labels or []:
         try:
             texts.append((str(lab["text"]), (int(lab["px"][0]), int(lab["px"][1])), _LABEL))
         except (KeyError, TypeError, ValueError):
             warnings.append(f"bad label {lab!r}")
+
+    # Node numbers (magenta circles, as in the GUI) and red dots at
+    # wire junctions / ground pins.
+    node_markers: list[tuple[str, tuple[float, float]]] = []
+    junction_points: list[tuple[float, float]] = []
+    if show_nodes:
+        try:
+            from . import cirfile as _cirfile
+            from . import schematic as _schematic
+            nets = _schematic.compute_nets(_cirfile.parse_cir(text))
+            seen_pos: set[tuple[int, int]] = set()
+            for net in nets["nets"]:
+                if net.get("predicted_node") is None or not net["pins"] \
+                        or net.get("ground"):
+                    continue  # GUI shows no node circle for ground (0)
+                pos = tuple(net["pins"][0]["xy"])
+                if pos in seen_pos:
+                    continue
+                seen_pos.add(pos)
+                node_markers.append((str(net["predicted_node"]), pos))
+        except Exception as exc:  # noqa: BLE001 - node numbers are decoration
+            warnings.append(f"node numbers skipped: {exc}")
+    endpoint_count: dict[tuple[int, int], int] = {}
+    for a, b in circuit["wires"]:
+        endpoint_count[a] = endpoint_count.get(a, 0) + 1
+        endpoint_count[b] = endpoint_count.get(b, 0) + 1
+    for pos, count in endpoint_count.items():
+        if count >= 2:
+            junction_points.append(pos)
 
     # Bounding box.
     xs: list[float] = []
@@ -302,6 +375,10 @@ def render_schematic(text: str, *, scale: int = 2,
             _collect((op[1][0], op[1][1])); _collect((op[1][2], op[1][3]))
     for _t, (x, y), _c in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
+    for _n, (x, y) in node_markers:
+        xs += [x - 14, x + 14]; ys += [y - 14, y + 14]
+    for x, y in junction_points:
+        xs += [x - 5, x + 5]; ys += [y - 5, y + 5]
     if not xs:
         raise ValueError("schematic has no drawable content")
     pad = 40
@@ -334,6 +411,22 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
         elif op[0] == "rect":
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=max(1, scale))
+    for x, y in junction_points:
+        cx, cy = S((x, y))
+        r = max(3, 4 * scale)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=junction_color)
+    node_font = _font(13 * scale if scale >= 2 else 13)
+    for number, (x, y) in node_markers:
+        cx, cy = S((x, y))
+        r = max(6, 7 * scale)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=node_color)
+        # Centre the number in the circle.
+        try:
+            bbox = draw.textbbox((0, 0), number, font=node_font)
+            draw.text((cx - (bbox[2] - bbox[0]) / 2, cy - (bbox[3] - bbox[1]) / 2 - bbox[1]),
+                      number, fill="white", font=node_font)
+        except Exception:  # noqa: BLE001 - fallback placement
+            draw.text((cx - 5 * scale, cy - 6 * scale), number, fill="white", font=node_font)
     font = _font(16 * scale if scale >= 2 else 16)
     for text, (x, y), color in texts:
         draw.text(S((x, y)), text, fill=color, font=font)

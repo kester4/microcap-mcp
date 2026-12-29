@@ -55,6 +55,12 @@ def _normalize_wires(wires: list | None) -> list[tuple[tuple[int, int], tuple[in
 
 
 def _component_from_dict(d: dict) -> Component:
+    params = d.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError(
+            f"component {d.get('part', '?')}: params must be a dict, "
+            f"got {type(params).__name__} (e.g. {params!r}); use "
+            '{"voff": 0, "va": 66, "freq": 50} for SIN sources')
     return Component(
         kind=d.get("kind", "raw"),
         part=d.get("part", ""),
@@ -62,7 +68,7 @@ def _component_from_dict(d: dict) -> Component:
         value=d.get("value"),
         model=d.get("model"),
         source_type=d.get("source_type"),
-        params=dict(d.get("params", {})),
+        params=params,
         raw=d.get("raw"),
     )
 
@@ -203,7 +209,10 @@ def microcap_create_spice(
     "nodes": ["IN", "OUT"], "value": "1k"}.  Kinds: resistor,
     capacitor, inductor, diode, bjt, mosfet, jfet, voltage_source,
     current_source, subckt, tline, raw.  Sources use source_type
-    (DC/AC/SIN/PULSE/PWL/EXP/SFFM) and params.  Analyses: transient,
+    (DC/AC/SIN/PULSE/PWL/EXP/SFFM) and params.  SIN params:
+    {"voff", "va", "freq", "phase", "damp"} (aliases amplitude/A,
+    frequency/F, offset, damping); unknown keys are rejected.
+    Analyses: transient,
     ac, dc, op, tf, noise, sens, step (see Reference Manual ch. 30).
     print_expressions maps TRAN/AC/DC to expressions for .PRINT.
     measures: verbatim .MEASURE lines (e.g. ".MEASURE TRAN PK MAX
@@ -211,10 +220,13 @@ def microcap_create_spice(
     do not contain .MEASURE results; use microcap_peak_valley /
     microcap_go_to_y for batch numbers.
     """
-    comps = [_component_from_dict(c) for c in components]
-    pe = print_expressions or _analyses_to_print_map(analyses or [])
-    text = build_spice_text(title, comps, analyses, models, params, defines, includes,
-                            print_expressions=pe, measures=measures)
+    try:
+        comps = [_component_from_dict(c) for c in components]
+        pe = print_expressions or _analyses_to_print_map(analyses or [])
+        text = build_spice_text(title, comps, analyses, models, params, defines, includes,
+                                print_expressions=pe, measures=measures)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     dest = safe_output_path(filename)
     dest.write_text(text, encoding="ascii")
     return {"ok": True, "path": str(dest), "text": text}
@@ -422,23 +434,27 @@ def microcap_render_schematic(
     filename: str | None = None,
     scale: int = 2,
     labels: list[dict] | None = None,
+    show_nodes: bool = True,
 ) -> dict:
     """Render a .cir schematic to a PNG image for reports/protocols.
 
     Drawn from the .cir itself ([shapedef] primitives, wires, visible
-    attributes, [Grid Text]) — batch ``/ic`` hangs non-interactively,
-    so this is the GUI-free way to get a schematic picture.  It is a
-    drawing of the file, not a Dynamic DC screenshot: add measured
-    node voltages/currents with ``labels`` ({"text", "px": [x, y]} in
-    schematic px, e.g. from microcap_parse_numeric), or draw them
-    from the numeric results yourself.  Requires Pillow.
+    attributes, [Grid Text]) in the GUI [Page] colours, with node
+    numbers — batch ``/ic`` hangs non-interactively, so this is the
+    GUI-free way to get a schematic picture resembling a GUI
+    screenshot.  It is a drawing of the file, not a Dynamic DC
+    screenshot: add measured node voltages/currents with ``labels``
+    ({"text", "px": [x, y]} in schematic px, e.g. from
+    microcap_parse_numeric), or draw them from the numeric results
+    yourself.  Requires Pillow.
     """
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != ".cir":
         return {"ok": False, "error": f"expected an existing .cir file: {path}"}
     try:
         data, info = render.render_schematic(
-            p.read_text(errors="ignore"), scale=scale, labels=labels)
+            p.read_text(errors="ignore"), scale=scale, labels=labels,
+            show_nodes=show_nodes)
     except ImportError as exc:
         return {"ok": False, "error": f"Pillow is required to render schematics: {exc}"}
     except ValueError as exc:
@@ -546,6 +562,8 @@ def microcap_run_transient(
     npts: int = 101,
     temp: float = 27,
     print_expressions: list[str] | None = None,
+    tstep: str | None = None,
+    nof: str | None = None,
 ) -> dict:
     """Run transient analysis on a .ckt (sets .TRAN/.PRINT) or a .cir.
 
@@ -554,10 +572,17 @@ def microcap_run_transient(
     [Limits] are used and print_expressions is ignored; waveform
     data for .cir runs is plot-only (.TNO has no waveform table),
     so read values from the returned plot image / operating point.
+    ``tstep`` is the maximum time step (fixed-step-like sampling;
+    requires .TRAN's 4th argument).  ``nof`` names the numeric
+    output base (Micro-Cap adds .TNO/.ANO/.DNO) instead of the
+    circuit stem, so repeated runs don't overwrite each other.
     """
-    return _run_spice_analysis(path, "transient", {"printstep": printstep, "tstop": tstop,
-                                                   "npts": npts, "temp": temp},
-                               print_expressions, "TRAN")
+    params: dict = {"printstep": printstep, "tstop": tstop,
+                    "npts": npts, "temp": temp}
+    if tstep is not None:
+        params["tstep"] = tstep
+    return _run_spice_analysis(path, "transient", params,
+                               print_expressions, "TRAN", nof=nof)
 
 
 @mcp.tool()
@@ -569,11 +594,12 @@ def microcap_run_ac(
     fmax: str = "100k",
     temp: float = 27,
     print_expressions: list[str] | None = None,
+    nof: str | None = None,
 ) -> dict:
     """Run AC analysis on a .ckt (sets .AC/.PRINT) or a .cir."""
     return _run_spice_analysis(path, "ac", {"sweep": sweep, "npts": npts, "fmin": fmin,
                                             "fmax": fmax, "temp": temp},
-                               print_expressions, "AC")
+                               print_expressions, "AC", nof=nof)
 
 
 @mcp.tool()
@@ -587,6 +613,7 @@ def microcap_run_dc(
     temp: float = 27,
     print_expressions: list[str] | None = None,
     values: list | None = None,
+    nof: str | None = None,
 ) -> dict:
     """Run DC analysis on a .ckt (sets .DC/.PRINT) or a .cir.
 
@@ -600,7 +627,7 @@ def microcap_run_dc(
               "stop": stop, "step": step, "temp": temp}
     if values is not None:
         params["values"] = values
-    return _run_spice_analysis(path, "dc", params, print_expressions, "DC")
+    return _run_spice_analysis(path, "dc", params, print_expressions, "DC", nof=nof)
 
 
 def _cir_dc_source(text: str) -> str | None:
@@ -613,7 +640,8 @@ def _cir_dc_source(text: str) -> str | None:
 
 
 def _run_spice_analysis(path: str, kind: str, params: dict,
-                        print_expressions: list[str] | None, print_key: str) -> dict:
+                        print_expressions: list[str] | None, print_key: str,
+                        nof: str | None = None) -> dict:
     p = Path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {path}"}
@@ -644,6 +672,9 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
         directives = analysis_to_directives(analysis)
         if print_expressions:
             directives.append(f".PRINT {print_key} {' '.join(print_expressions)}")
+            # Plot all requested curves, not just the first: without
+            # .PLOT the /IA image shows only the default curve.
+            directives.append(f".PLOT {print_key} {' '.join(print_expressions)}")
         if ".END" in text.upper():
             idx = next(i for i, l in enumerate(lines) if l.strip().upper() == ".END")
             lines[idx:idx] = directives
@@ -661,7 +692,7 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
         dest = safe_output_path(f"{p.stem}_{kind}.ckt", subdir=subdir)
         dest.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
         inst = _install()
-        result = runner.run_batch(inst, dest, [kind])
+        result = runner.run_batch(inst, dest, [kind], nof=nof)
         if kind == "dc" and str(params.get("sweep", "")).upper() == "LIST" \
                 and params.get("values") and result.get("ok"):
             current = source_dc_value(text, str(params.get("var", "V1")))
@@ -677,7 +708,7 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
                     "for an operating-point run.")
         return result
     inst = _install()
-    return runner.run_batch(inst, p, [kind])
+    return runner.run_batch(inst, p, [kind], nof=nof)
 
 
 @mcp.tool()
@@ -791,12 +822,13 @@ def _load_waveform_table(path: str) -> tuple[dict | None, str | None]:
 @mcp.tool()
 def microcap_peak_valley(path: str, columns: list[str] | None = None,
                          x_min: float | None = None, x_max: float | None = None,
-                         include_local: bool = True) -> dict:
+                         include_local: bool = True, prominence: float = 0.0) -> dict:
     """Peak/Valley (High/Low) for waveform columns of a .TNO/.ANO/.DNO file.
 
     Per column: global high/low with the x where they occur, peak to
     peak, mean, RMS, amplitude and limiting half-wave, plus every
-    local peak/valley when include_local is set.  This is the
+    local peak/valley when include_local is set.  ``prominence``
+    (y units) drops rounding-level local extrema.  This is the
     batch equivalent of the GUI Peak/Valley/High/Low buttons.
     """
     table, err = _load_waveform_table(path)
@@ -804,7 +836,7 @@ def microcap_peak_valley(path: str, columns: list[str] | None = None,
         return {"ok": False, "error": err}
     try:
         return {"ok": True, "path": str(path),
-                **cursors.summarize(table, columns, x_min, x_max, include_local)}
+                **cursors.summarize(table, columns, x_min, x_max, include_local, prominence)}
     except (ValueError, IndexError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -849,6 +881,35 @@ def microcap_go_to_y(path: str, column: str, target: float,
 
 
 @mcp.tool()
+def microcap_phase_shift(path: str, reference_column: str, column: str,
+                         period: float | None = None, frequency: float | None = None,
+                         target: float = 0.0, direction: str = "rise",
+                         occurrence: int = 1,
+                         x_min: float | None = None, x_max: float | None = None) -> dict:
+    """Phase shift of ``column`` relative to ``reference_column``.
+
+    Finds the same crossing (default: rising zero) in both columns
+    with Go to Y and wraps the difference into (-period/2, period/2],
+    so a lag of one period reads as a small negative shift.  Give
+    ``period`` in the table's x units or ``frequency``.
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        hit = cursors.phase_shift(table, reference_column, column, period,
+                                  frequency, target, direction, occurrence,
+                                  x_min, x_max)
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if hit is None:
+        return {"ok": False,
+                "error": f"no {direction} crossing of {target} for "
+                         f"{reference_column} or {column}"}
+    return {"ok": True, "path": str(path), **hit}
+
+
+@mcp.tool()
 def microcap_cursor_delta(path: str, column: str, x1: float, x2: float,
                           log_x: bool = False) -> dict:
     """Left/Right cursor pair: Delta (dx, dy) and Slope between x1 and x2."""
@@ -886,7 +947,8 @@ def microcap_ac_cutoffs(path: str, gain_column: str, input_column: str | None = 
 
 
 def _peak_valley_from_run(run: dict, kind: str, columns=None,
-                          x_min=None, x_max=None) -> dict:
+                          x_min=None, x_max=None, include_local: bool = True,
+                          prominence: float = 0.0) -> dict:
     """Attach a Peak/Valley summary to a run_batch result."""
     out_file = (run.get("outputs", {}).get(kind) or {}).get("file")
     if not out_file:
@@ -899,7 +961,8 @@ def _peak_valley_from_run(run: dict, kind: str, columns=None,
         run["peak_valley_error"] = err
         return run
     try:
-        run["peak_valley"] = cursors.summarize(table, columns, x_min, x_max)
+        run["peak_valley"] = cursors.summarize(table, columns, x_min, x_max,
+                                               include_local, prominence)
     except (ValueError, IndexError) as exc:
         run["peak_valley"] = None
         run["peak_valley_error"] = str(exc)
@@ -917,6 +980,10 @@ def microcap_run_transient_peak_valley(
     columns: list[str] | None = None,
     x_min: float | None = None,
     x_max: float | None = None,
+    tstep: str | None = None,
+    nof: str | None = None,
+    include_local: bool = True,
+    prominence: float = 0.0,
 ) -> dict:
     """Run transient analysis and report Peak/Valley in one call.
 
@@ -925,14 +992,19 @@ def microcap_run_transient_peak_valley(
     "peak_valley" summary computed from the .TNO table.  For .cir
     files only the operating point is available, so "peak_valley"
     is None — use the equivalent .ckt for cursor measurements.
+    ``tstep`` is the maximum time step, ``nof`` the numeric output
+    base name, ``prominence`` filters rounding-level local extrema.
     """
-    run = _run_spice_analysis(path, "transient",
-                              {"printstep": printstep, "tstop": tstop,
-                               "npts": npts, "temp": temp},
-                              print_expressions, "TRAN")
+    params: dict = {"printstep": printstep, "tstop": tstop,
+                    "npts": npts, "temp": temp}
+    if tstep is not None:
+        params["tstep"] = tstep
+    run = _run_spice_analysis(path, "transient", params,
+                              print_expressions, "TRAN", nof=nof)
     if not run.get("ok"):
         return run
-    return _peak_valley_from_run(run, "transient", columns, x_min, x_max)
+    return _peak_valley_from_run(run, "transient", columns, x_min, x_max,
+                                 include_local, prominence)
 
 
 @mcp.tool()

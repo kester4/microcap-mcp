@@ -133,6 +133,37 @@ def test_server_peak_valley_on_real_style_file(tmp_path):
     assert not missing["ok"]
 
 
+def test_prominence_filters_rounding_wiggles():
+    table = {"columns": ["T", "V"], "units": [],
+             "rows": [[0, 0.0], [1, 0.001], [2, 0.0], [3, 1.0], [4, 0.0], [5, -1.0], [6, 0.0]]}
+    assert [p["x"] for p in cursors.local_extrema(table, "V", "peak")] == [1, 3]
+    assert [p["x"] for p in cursors.local_extrema(table, "V", "peak", prominence=0.1)] == [3]
+    assert cursors.summarize(table, columns=["V"], prominence=0.1)["columns"][0]["local_peaks"][0]["x"] == 3
+
+
+def test_go_to_y_boundary_inclusive_segment():
+    # Crossing at x=0.0599987, just below x_min=0.06: the segment
+    # straddles the bound, so it must still be found.
+    table = {"columns": ["T", "V"], "units": [],
+             "rows": [[0.059, -1.0], [0.060, 1.0], [0.061, 1.0]]}
+    hit = cursors.go_to_y(table, "V", 0.0, direction="rise", x_min=0.06, x_max=0.061)
+    assert hit is not None and hit["x"] == pytest.approx(0.0595)
+    # A segment entirely below the window is still excluded.
+    assert cursors.go_to_y(table, "V", 0.0, direction="rise", x_min=0.061) is None
+
+
+def test_phase_shift_wraps_by_period():
+    # Reference rises through 0 at t=1, signal at t=18 (period 20):
+    # raw +17 must read as -3.
+    table = {"columns": ["T", "REF", "SIG"], "units": [],
+             "rows": [[0, -1, -1], [1, 0, -1], [2, 1, -1], [17, -1, -1], [18, -1, 0], [19, -1, 1]]}
+    result = cursors.phase_shift(table, "REF", "SIG", period=20)
+    assert result["delta_raw"] == 17 and result["delta"] == -3
+    assert result["phase_deg"] == pytest.approx(-54.0)
+    with pytest.raises(ValueError):
+        cursors.phase_shift(table, "REF", "SIG")
+
+
 def test_build_spice_text_measures():
     text = build_spice_text("t", [], analyses=[{"type": "transient"}],
                             measures=[".MEASURE TRAN PK MAX V(OUT) FROM=0 TO=10m",

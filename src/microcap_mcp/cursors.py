@@ -85,30 +85,36 @@ def global_extrema(table: dict, column: str | int, x_min=None, x_max=None) -> di
 
 
 def local_extrema(table: dict, column: str | int, kind: str = "peak",
-                  x_min=None, x_max=None) -> list[dict]:
+                  x_min=None, x_max=None, prominence: float = 0.0) -> list[dict]:
     """All local peaks/valleys: strict neighbours on both sides.
 
     A plateau is reported once, at its first index.  Endpoints are
     not local extrema (the GUI Peak/Valley modes need a point on
-    either side).
+    either side).  ``prominence`` drops rounding-level wiggles: a
+    peak must stand ``prominence`` above the higher neighbour, a
+    valley ``prominence`` below the lower neighbour (in y units).
     """
     if kind not in ("peak", "valley"):
         raise ValueError("kind must be 'peak' or 'valley'")
+    if prominence < 0:
+        raise ValueError("prominence must be >= 0")
     col = _column_index(table, column)
     rows = _require_rows(table, col, x_min, x_max)
     out = []
     for k in range(1, len(rows) - 1):
         prev_y, y, next_y = rows[k - 1][2], rows[k][2], rows[k + 1][2]
         if kind == "peak" and y > prev_y and y >= next_y:
-            out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
+            if prominence == 0 or y - max(prev_y, next_y) > prominence:
+                out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
         elif kind == "valley" and y < prev_y and y <= next_y:
-            out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
+            if prominence == 0 or min(prev_y, next_y) - y > prominence:
+                out.append({"x": rows[k][1], "y": y, "index": rows[k][0]})
     return out
 
 
 def next_extremum(table: dict, column: str | int, kind: str = "peak",
                   start_x: float | None = None, direction: str = "forward",
-                  x_min=None, x_max=None) -> dict | None:
+                  x_min=None, x_max=None, prominence: float = 0.0) -> dict | None:
     """First local peak/valley strictly after (or before) ``start_x``.
 
     ``start_x=None`` starts at the first (forward) or last
@@ -118,7 +124,7 @@ def next_extremum(table: dict, column: str | int, kind: str = "peak",
     """
     if direction not in ("forward", "backward"):
         raise ValueError("direction must be 'forward' or 'backward'")
-    found = local_extrema(table, column, kind, x_min, x_max)
+    found = local_extrema(table, column, kind, x_min, x_max, prominence)
     if start_x is None:
         return found[0] if direction == "forward" and found else (
             found[-1] if found else None)
@@ -178,7 +184,23 @@ def go_to_y(table: dict, column: str | int, target: float,
     if occurrence < 1:
         raise ValueError("occurrence must be >= 1")
     col = _column_index(table, column)
-    rows = _require_rows(table, col, x_min, x_max)
+    all_rows = _require_rows(table, col)
+    # Keep one bracketing row outside each bound so a segment
+    # straddling x_min/x_max is still examined; interpolated hits
+    # whose segment intersects the window are kept even when the
+    # interpolated x lands a fraction of a step outside it.
+    lo = 0
+    if x_min is not None:
+        lo = next((i for i, r in enumerate(all_rows) if r[1] >= x_min), len(all_rows))
+        lo = max(0, lo - 1)
+    hi = len(all_rows)
+    if x_max is not None:
+        hi = next((i for i, r in enumerate(all_rows) if r[1] > x_max), len(all_rows))
+        hi = min(len(all_rows), hi + 1)
+    rows = all_rows[lo:hi]
+    if not rows:
+        raise ValueError(f"no numeric rows for column {table['columns'][col]!r} "
+                         f"in x range [{x_min}, {x_max}]")
     hits = []
     seen_x: set[float] = set()
 
@@ -212,6 +234,17 @@ def go_to_y(table: dict, column: str | int, target: float,
                 t = (target - y1) / (y2 - y1) if y2 != y1 else 0.0
                 cx = x1 + t * (x2 - x1)
             _add(cx, target, kind, bracket=[[x1, y1], [x2, y2]])
+    def _in_window(hit: dict) -> bool:
+        bracket = hit.get("bracket")
+        if bracket:  # interpolated: segment intersects the window
+            if x_min is not None and bracket[1][0] < x_min:
+                return False
+            if x_max is not None and bracket[0][0] > x_max:
+                return False
+            return True
+        return (x_min is None or hit["x"] >= x_min) and (x_max is None or hit["x"] <= x_max)
+
+    hits = [h for h in hits if _in_window(h)]
     if not hits:
         return None
     if direction == "last":
@@ -232,8 +265,50 @@ def cursor_delta(table: dict, column: str | int, x1: float, x2: float,
             "slope": (dy / dx if dx else None)}
 
 
+def phase_shift(table: dict, reference_column: str | int, column: str | int,
+                period: float | None = None, frequency: float | None = None,
+                target: float = 0.0, direction: str = "rise",
+                occurrence: int = 1, x_min=None, x_max=None) -> dict | None:
+    """Phase shift of ``column`` relative to ``reference_column``.
+
+    Both columns are located with :func:`go_to_y` at the same target
+    (default: rising zero crossing) and the raw difference is wrapped
+    into (-period/2, period/2], so a signal one period "behind" reads
+    as a small negative shift instead of a near-period positive one.
+    Give ``period`` (same x units as the table) or ``frequency``
+    (period = 1/frequency).  Returns None when either crossing is
+    missing in the window.
+    """
+    if (period is None) == (frequency is None):
+        raise ValueError("give exactly one of period or frequency")
+    if period is None:
+        if frequency <= 0:
+            raise ValueError("frequency must be > 0")
+        period = 1.0 / frequency
+    if period <= 0:
+        raise ValueError("period must be > 0")
+    ref = go_to_y(table, reference_column, target, direction, occurrence,
+                  x_min=x_min, x_max=x_max)
+    sig = go_to_y(table, column, target, direction, occurrence,
+                  x_min=x_min, x_max=x_max)
+    if ref is None or sig is None:
+        return None
+    raw = sig["x"] - ref["x"]
+    wrapped = (raw + period / 2) % period - period / 2
+    return {
+        "reference_column": table["columns"][_column_index(table, reference_column)],
+        "column": table["columns"][_column_index(table, column)],
+        "target": target, "direction": direction,
+        "reference_x": ref["x"], "x": sig["x"],
+        "delta_raw": raw, "delta": wrapped, "period": period,
+        "phase_deg": wrapped / period * 360.0,
+        "phase_rad": wrapped / period * 2 * math.pi,
+    }
+
+
 def summarize(table: dict, columns: list[str] | None = None,
-              x_min=None, x_max=None, include_local: bool = True) -> dict:
+              x_min=None, x_max=None, include_local: bool = True,
+              prominence: float = 0.0) -> dict:
     """Peak/Valley summary for every (or the given) waveform column."""
     names = columns or [c for c in table["columns"][1:]]
     out = []
@@ -260,8 +335,9 @@ def summarize(table: dict, columns: list[str] | None = None,
                 min(high["y"], -low["y"]) if high["y"] > 0 and low["y"] < 0 else None),
         }
         if include_local:
-            entry["local_peaks"] = local_extrema(table, name, "peak", x_min, x_max)
-            entry["local_valleys"] = local_extrema(table, name, "valley", x_min, x_max)
+            entry["local_peaks"] = local_extrema(table, name, "peak", x_min, x_max, prominence)
+            entry["local_valleys"] = local_extrema(table, name, "valley", x_min, x_max, prominence)
+        entry["prominence"] = prominence
         out.append(entry)
     return {"x_column": table["columns"][0],
             "x_unit": table["units"][0] if table.get("units") else None,

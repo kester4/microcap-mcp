@@ -53,6 +53,25 @@ def test_dc_list_empty_and_lin_single_point_rejected():
                                 "start": "20", "stop": "20"})
 
 
+def test_sin_aliases_and_unknown_keys_rejected():
+    import pytest
+    c = Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"offset": 0, "amplitude": 66, "frequency": 50})
+    assert c.to_spice_line() == "V1 IN 0 SIN(0 66 50)"
+    with pytest.raises(ValueError):
+        Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"vo": 0, "value": 66, "freq": 50, "bogus": 1}).to_spice_line()
+
+
+def test_transient_tstep_and_plot_from_print_expressions():
+    assert analysis_to_directives(
+        {"type": "transient", "printstep": "10u", "tstop": "80m", "tstep": "10u"}
+    ) == [".TRAN 10u 80m 0 10u"]
+    text = build_spice_text("t", [], analyses=[{"type": "transient"}],
+                            print_expressions={"TRAN": ["V(1)", "V(2)"]})
+    assert ".PLOT TRAN V(1) V(2)" in text
+
+
 def test_node_count_validation():
     try:
         Component("resistor", "R1", ["IN"], value="1k").to_spice_line()

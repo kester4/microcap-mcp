@@ -78,9 +78,42 @@ def _params_suffix(params: dict) -> str:
     return " " + " ".join(f"{k}={v}" for k, v in params.items())
 
 
+# Source params accepted per source type (after alias normalisation).
+# Unknown keys raise instead of silently falling back to defaults:
+# a typo like amplitude=66 must not quietly become SIN(0 1 1000).
+_SOURCE_PARAM_ALIASES = {
+    "amplitude": "va", "a": "va", "frequency": "freq", "f": "freq",
+    "offset": "voff", "damping": "damp",
+}
+_SOURCE_PARAMS = {
+    "DC": {"dc", "value", "ac"},
+    "AC": {"ac", "value"},
+    "SIN": {"voff", "va", "value", "freq", "phase", "damp", "ac"},
+    "PULSE": {"v1", "v2", "td", "tr", "tf", "pw", "per", "ac"},
+    "PWL": {"points", "pwl", "ac"},
+    "EXP": {"v1", "v2", "td1", "tc1", "td2", "tc2", "ac"},
+    "SFFM": {"voff", "va", "fc", "mdi", "fm", "ac"},
+}
+
+
+def _normalise_source_params(st: str, params: dict) -> dict:
+    if not isinstance(params, dict):
+        raise ValueError(f"source params must be a dict, got {type(params).__name__}")
+    norm = {_SOURCE_PARAM_ALIASES.get(k, k): v for k, v in params.items()}
+    unknown = sorted(set(norm) - _SOURCE_PARAMS.get(st, set()))
+    if unknown:
+        raise ValueError(
+            f"{st} source: unknown params {unknown}; accepted: "
+            f"{sorted(_SOURCE_PARAMS.get(st, set()))} "
+            "(aliases: amplitude/A -> va, frequency/F -> freq, "
+            "offset -> voff, damping -> damp)")
+    return norm
+
+
 def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, params: dict, value: str | None) -> str:
     _require(nodes, 2, part)
     st = (stype or "DC").upper()
+    params = _normalise_source_params(st, params or {})
     if st == "DC":
         dc = params.get("dc", params.get("value", value or "0"))
         ac = params.get("ac")
@@ -145,8 +178,10 @@ def analysis_to_directives(analysis: dict) -> list[str]:
         printstep = analysis.get("printstep", "1u")
         tstop = analysis.get("tstop", "10m")
         line = f".TRAN {printstep} {tstop}"
-        if "tstart" in analysis:
-            line += f" {_fmt_num(analysis['tstart'])}"
+        if "tstart" in analysis or "tstep" in analysis:
+            # .TRAN syntax is <printstep> <tstop> [<tstart> [<tstep>]]:
+            # tstep only takes effect after an explicit tstart.
+            line += f" {_fmt_num(analysis.get('tstart', 0))}"
             if "tstep" in analysis:
                 line += f" {_fmt_num(analysis['tstep'])}"
         if analysis.get("uic"):
@@ -236,6 +271,9 @@ def build_spice_text(
         lines.extend(analysis_to_directives(analysis))
     for key, exprs in (print_expressions or {}).items():
         lines.append(f".PRINT {key.upper()} {' '.join(exprs)}")
+        # Plot every printed curve, not just the first: without
+        # .PLOT the batch image shows only the default curve.
+        lines.append(f".PLOT {key.upper()} {' '.join(exprs)}")
     for m in measures or []:
         # Verbatim .MEASURE lines, e.g. ".MEASURE TRAN PK MAX V(OUT)".
         # Results are shown in the GUI only: batch .TNO/.ANO do not
