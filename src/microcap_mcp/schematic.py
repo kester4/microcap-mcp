@@ -776,6 +776,11 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
     out = _normalize_page_colors(out)
     # Hand-built files show node numbers by default; templates hide them.
     out = re.sub(r"^Show Nodes=False$", "Show Nodes=True", out, flags=re.M)
+    # Analysis window background: some templates (Counter.cir etc.)
+    # set the Transient page to black (#000000), so batch /IA plots
+    # come out black-backed; hand-built files use white everywhere.
+    out = re.sub(r"^Graph Background=.*$", "Graph Background=#FFFFFF",
+                 out, flags=re.M)
     # Fix the waveforms for each requested analysis so the batch
     # run does not abort on a stale expression from the template.
     if analysis_limits:
