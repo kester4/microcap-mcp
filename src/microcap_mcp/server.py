@@ -447,6 +447,12 @@ def microcap_create_schematic_free(
     Ground hangs down from the wire: use rot 7 (rot 0 is
     auto-corrected to 7 — at rot 0 the symbol runs sideways along
     the wire and overlaps it).
+    Diagonal diodes: use the "D45" primitive (Definition=Diode,
+    pins Anode at px and Cathode at px+(40,±40) depending on rot)
+    for bridge diamonds instead of a horizontal Diode with a
+    diagonal wire — rot 3 points up-right (L->T), rot 7 down-right
+    (T->R), rot 7 at the left vertex points down-right (L->B),
+    rot 3 at the bottom vertex points up-right (B->R).
     Digital items accept "timing_model"/"io_model" (model names,
     defaults D0_GATE/IO_STD) and numeric "mntymxdly"/"io_level"
     (default 0).  Stim1: pass "digital": True plus
