@@ -741,6 +741,27 @@ def test_build_schematic_free_digital_and_waveforms():
     # stepping block
     assert "[Stepping]\nAnalysis=Transient\nIndex=1\nStatus=On" in text
     assert "Name=R1\nParam=value\nFrom=1k\nTo=10k\nValue=4.7k" in text
+    assert not any("unknown timing_model" in w for w in result["warnings"])
+
+
+def test_unknown_timing_model_warns_do_typo(tmp_path, monkeypatch):
+    # DO_EFF (letter O, as printed in some methods) is not a model;
+    # warn with the D0_EFF correction instead of failing at batch.
+    from microcap_mcp.config import MicroCapInstall
+    fake = tmp_path / "tpl.cir"
+    fake.write_text("[Main]\n[Circuit]\n[Comp]\nName=X\n[Wire]\n"
+                    "[Schematic]\n", encoding="utf-8")
+    monkeypatch.setattr(schematic, "_find_template", lambda inst, needed: fake)
+    monkeypatch.setattr(schematic, "_inject_missing_defs", lambda src, needed, inst: src)
+    monkeypatch.setattr(schematic, "_wire_warnings", lambda *a, **k: [])
+    inst = MicroCapInstall(data_dir=tmp_path)
+    result = schematic.build_schematic_free(
+        inst, "t",
+        [{"name": "JKFF", "part": "U1", "px": (200, 200), "rot": 0,
+          "digital": True, "timing_model": "DO_EFF"}],
+        [])
+    assert any("unknown timing_model 'DO_EFF'" in w and "D0_EFF" in w
+               for w in result["warnings"])
 
 
 def test_build_schematic_free_new_primitives():

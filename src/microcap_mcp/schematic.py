@@ -1086,6 +1086,27 @@ def build_schematic_free(
     """
     needed = [c["name"] for c in components]
     warnings: list[str] = []
+    # Digital timing / I/O model names shipped with MC12.  Methods
+    # often print "DO_EFF"/"DO_GATE" (letter O); batch fails with
+    # "Missing model statement 'DO_EFF'." - flag the typo at build
+    # time instead of after a run.
+    _KNOWN_TIMING = {"D0_EFF", "D0_GATE", "DSTOP", "DSTOP1",
+                     "DLY_EFF", "DLY_TTL", "T1"}
+    _KNOWN_IO = {"IO_STD", "IO_STM"}
+    for c in components:
+        tm = str(c.get("timing_model", ""))
+        if tm and tm not in _KNOWN_TIMING:
+            hint = f" (did you mean {tm.replace('DO_', 'D0_')}?)" \
+                if tm.startswith("DO_") else ""
+            warnings.append(
+                f"component {c.get('part', c.get('name'))}: unknown "
+                f"timing_model {tm!r}{hint}; known: "
+                f"{', '.join(sorted(_KNOWN_TIMING))}")
+        io = str(c.get("io_model", ""))
+        if io and io not in _KNOWN_IO:
+            warnings.append(
+                f"component {c.get('part', c.get('name'))}: unknown "
+                f"io_model {io!r}; known: {', '.join(sorted(_KNOWN_IO))}")
     template = _find_template(install, needed)
     if template is None:
         raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
