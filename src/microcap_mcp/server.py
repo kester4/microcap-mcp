@@ -19,7 +19,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import catalog, cirfile, cursors, numeric, render, runner, schematic
+from . import catalog, cirfile, cursors, numeric, render, runner, schematic, waveform
 from .config import (
     detect_install,
     ensure_workdir,
@@ -579,6 +579,114 @@ def microcap_render_schematic(
     dest = safe_output_path(filename or f"{p.stem}_schematic.png")
     dest.write_bytes(data)
     return {"ok": True, "path": str(dest), **info}
+
+
+@mcp.tool()
+def microcap_render_waveform(
+    path: str,
+    cir_path: str | None = None,
+    columns: list[str] | None = None,
+    markers: str = "none",
+    prominence: float = 0.0,
+    cursors_pair: list[float] | None = None,
+    y_range: list[float] | None = None,
+    filename: str | None = None,
+    width: int = 1200,
+    log_x: bool = False,
+) -> dict:
+    """Render a .TNO/.ANO/.DNO waveform table as a Micro-Cap Scope picture.
+
+    Draws the plot area (dashed grid, blue axes, title), one curve per
+    column and a legend footer.  Pass *cir_path* to take curve order,
+    colours, visibility (``Enable=Hide``), XRng/YRng from the .cir
+    ``[WaveForm]`` definitions.  All-``d(n)`` (0/1) tables get one
+    lane per signal, like the GUI.  ``markers``: "none" | "high_low" |
+    "peak_valley" (global High/Low plus local peaks/valleys).
+    ``cursors_pair`` = [Left x, Right x] draws dashed cursor lines,
+    yellow tags and a Left/Right/Delta/Slope footer.  ``y_range`` is
+    [ymax, ymin] as in .cir YRng.  Requires a .PRINT table, i.e. a
+    .ckt run — .cir batch runs write no waveform table.
+    """
+    table, err = _load_waveform_table(path)
+    if err:
+        return {"ok": False, "error": err}
+    defs = None
+    if cir_path:
+        p = Path(cir_path)
+        if not p.is_file():
+            return {"ok": False, "error": f"cir file not found: {cir_path}"}
+        defs = waveform.parse_waveform_defs(p.read_text(errors="ignore"))
+    try:
+        data, info = waveform.render_waveform(
+            table, title=Path(path).stem,
+            columns=columns, defs=defs,
+            y_range=tuple(y_range) if y_range else None,
+            markers=markers, prominence=prominence,
+            cursors_pair=tuple(cursors_pair) if cursors_pair else None,
+            width=width, log_x=log_x)
+    except ImportError as exc:
+        return {"ok": False, "error": f"Pillow is required to render waveforms: {exc}"}
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
+    dest = safe_output_path(filename or f"{Path(path).stem}_waveform.png")
+    dest.write_bytes(data)
+    return {"ok": True, "path": str(dest), **info}
+
+
+@mcp.tool()
+def microcap_run_transient_plot(
+    path: str,
+    printstep: str = "1u",
+    tstop: str = "10m",
+    npts: int = 101,
+    temp: float = 27,
+    print_expressions: list[str] | None = None,
+    tstep: str | None = None,
+    nof: str | None = None,
+    markers: str = "none",
+    prominence: float = 0.0,
+    cursors_pair: list[float] | None = None,
+    filename: str | None = None,
+    width: int = 1200,
+) -> dict:
+    """Run transient analysis and render the Scope picture in one call.
+
+    For .ckt files the .TRAN/.PRINT directives are rewritten (as in
+    microcap_run_transient) and the resulting .TNO table is drawn
+    with microcap_render_waveform — plain, or with Peak/Valley
+    markers and/or a Left/Right cursor pair.  For .cir files the run
+    returns the batch plot image only (no waveform table), so
+    "plot_error" explains why no PNG was rendered.
+    """
+    params: dict = {"printstep": printstep, "tstop": tstop,
+                    "npts": npts, "temp": temp}
+    if tstep is not None:
+        params["tstep"] = tstep
+    run = _run_spice_analysis(path, "transient", params,
+                              print_expressions, "TRAN", nof=nof)
+    if not run.get("ok"):
+        return run
+    out_file = (run.get("outputs", {}).get("transient") or {}).get("file")
+    if not out_file:
+        run["plot_error"] = "no transient numeric output produced"
+        return run
+    table, err = _load_waveform_table(out_file)
+    if err:
+        run["plot_error"] = err
+        return run
+    try:
+        data, info = waveform.render_waveform(
+            table, title=Path(path).stem, markers=markers,
+            prominence=prominence,
+            cursors_pair=tuple(cursors_pair) if cursors_pair else None,
+            width=width)
+    except (ImportError, ValueError, IndexError) as exc:
+        run["plot_error"] = str(exc)
+        return run
+    dest = safe_output_path(filename or f"{Path(path).stem}_transient.png")
+    dest.write_bytes(data)
+    run["plot"] = {"path": str(dest), **info}
+    return run
 
 
 @mcp.tool()

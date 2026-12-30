@@ -18,6 +18,8 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_run_transient` / `_ac` / `_dc` | Анализ с настройкой пределов (.TRAN/.AC/.DC + .PRINT) |
 | `microcap_run_operating_point` | Рабочая точка `.ckt` (DC LIST с текущим значением источника; batch `/OP` и `.OP` отклоняются) |
 | `microcap_render_schematic` | PNG схемы из `.cir` (провода, `shapedef`, подписи; GUI-free, т.к. batch `/ic` зависает) |
+| `microcap_render_waveform` | PNG окна Scope из `.TNO`/`.ANO`/`.DNO`: сетка, кривые по `[WaveForm]` из `.cir`, дорожки для `d(n)`, маркеры Peak/Valley/High/Low, курсоры Left/Right с футером Delta/Slope |
+| `microcap_run_transient_plot` | Транзиент + картинка Scope одним вызовом (`.ckt` с `.PRINT`; для `.cir` — только batch-plot, таблицы нет) |
 | `microcap_run_hd` / `_id` / `_stability` / `_worst_case` | Специализированные анализы |
 | `microcap_read_circuit` | Разобрать существующий `.cir`/`.ckt` |
 | `microcap_edit_component_value` | Изменить номинал компонента в `.cir` |
