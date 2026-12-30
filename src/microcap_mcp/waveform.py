@@ -137,8 +137,8 @@ def _fmt(value: float, prefix: str, decimals: int = 2) -> str:
     scale = 10 ** (-next(e for e, p in _SI_PREFIX.items() if p == prefix))
     scaled = value * scale
     # GUI switches to scientific notation when the scaled mantissa
-    # drops below 1 (e.g. 1.00E-03m).
-    if value != 0 and abs(scaled) < 1.0:
+    # drops below 0.01 (e.g. 1.00E-03m, but 0.50m stays decimal).
+    if value != 0 and abs(scaled) < 0.01:
         return f"{scaled:.{decimals}E}{prefix}"
     return f"{scaled:.{decimals}f}{prefix}"
 
@@ -163,6 +163,23 @@ def _ticks(lo: float, hi: float, divisions: int = 5) -> tuple[float, list[float]
         vals.append(round(v, 12))
         v += step
     return step, vals
+
+
+def _auto_y_range(lo: float, hi: float) -> tuple[float, float]:
+    """GUI Auto Y: smallest nice step (5 intervals) whose aligned
+    range still covers the data: lo=floor(min/step)*step,
+    hi=lo+5*step, hi >= data max."""
+    if hi <= lo:
+        hi = lo + 1.0
+    mag = 10 ** math.floor(math.log10((hi - lo) / 5))
+    for mult in (1, 2, 2.5, 4, 5, 8, 10):
+        step = mult * mag
+        lo_a = math.floor(lo / step) * step
+        if lo_a + 5 * step >= hi - 1e-12 * max(1.0, abs(hi)):
+            return (lo_a + 5 * step, lo_a)
+    step = 10 * mag
+    lo_a = math.floor(lo / step) * step
+    return (lo_a + 5 * step, lo_a)
 
 
 def _log_ticks(lo: float, hi: float) -> list[float]:
@@ -482,25 +499,35 @@ def render_waveform(table: dict, *, title: str | None = None,
         grid_x = _parse_float(d0.get("grid_x", "")) if d0 else None
         grid_y = _parse_float(d0.get("grid_y", "")) if d0 else None
         yr = _parse_yrng(d0.get("yrng", ""), grid_y) if d0 else None
+        yr_from_param = False
         if yr is None and y_range is not None:
             yr = y_range
+            yr_from_param = True
         if digital:
             yhi = ylo = None
         else:
+            yr_from_def = yr is not None and not yr_from_param
+            if yr is not None and not yr_from_param:
+                # Stale .cir defs (e.g. saved before a GUI Auto-Scale
+                # run) can exclude most of the data; then fall back
+                # to GUI Auto scaling, as in the protocol screenshots.
+                ys = [p[1] for s in gs for p in s["points"]]
+                if ys and (sum(1 for v in ys if v < yr[1] or v > yr[0])
+                           > 0.3 * len(ys)
+                           or max(ys) - min(ys) < 0.1 * (yr[0] - yr[1])):
+                    yr = None
+                    yr_from_def = False
             if yr is None:
                 ys = [p[1] for s in gs for p in s["points"]]
-                lo, hi = min(ys), max(ys)
-                step = _nice_step(hi - lo, 5)
-                lo = math.floor(lo / step) * step
-                hi = lo + 5 * step  # GUI Auto: 5 intervals, 6 ticks
-                yr = (hi, lo)
+                yr = _auto_y_range(min(ys), max(ys))
             yhi, ylo = yr
             if yhi <= ylo:
                 yhi = ylo + 1.0
         return {"digital": digital, "left": left, "right": right,
                 "plot_h": plot_h, "lane_h": lane_h, "footer_h": footer_h,
                 "xmin": xmin, "xmax": xmax, "yhi": yhi, "ylo": ylo,
-                "grid_x": grid_x, "grid_y": grid_y, "yr_from_def": yr is not None}
+                "grid_x": grid_x, "grid_y": grid_y,
+                "yr_from_def": yr_from_def if not digital else False}
 
     geos = [_group_geometry(g) for g in groups]
     first_digital = geos[0]["digital"]
@@ -595,6 +622,14 @@ def render_waveform(table: dict, *, title: str | None = None,
         left_col = by_name.get(left_column or gs[0]["name"], gs[0])
         right_col = by_name.get(right_column or gs[0]["name"], gs[0])
 
+        def _hit(s, cx):
+            """Cursor value: analog interpolates, digital snaps to the
+            nearest data point (GUI shows integer 0/1 or dec values,
+            never a fractional 0.5 -> '500.000m')."""
+            if digital and s["digital"] and s["points"]:
+                return {"y": min(s["points"], key=lambda p: abs(p[0] - cx))[1]}
+            return cursors.go_to_x(table, s["col"], cx)
+
         cursor_info = None
         if cursors_pair:
             cx_left, cx_right = cursors_pair
@@ -602,7 +637,7 @@ def render_waveform(table: dict, *, title: str | None = None,
                 _dashed_line(draw, (px(cx), y0), (px(cx), y1), _CURSOR, dash=8, gap=5)
             for cx, col in ((cx_left, left_col), (cx_right, right_col)):
                 try:
-                    hit = cursors.go_to_x(table, col["col"], cx)
+                    hit = _hit(col, cx)
                 except (ValueError, IndexError):
                     continue
                 if digital and col.get("dec"):
@@ -623,8 +658,8 @@ def render_waveform(table: dict, *, title: str | None = None,
                            "mode": cursor_mode, "columns": []}
             for s in gs:
                 try:
-                    a = cursors.go_to_x(table, s["col"], cx_left)
-                    b = cursors.go_to_x(table, s["col"], cx_right)
+                    a = _hit(s, cx_left)
+                    b = _hit(s, cx_right)
                 except (ValueError, IndexError):
                     continue
                 cursor_info["columns"].append({

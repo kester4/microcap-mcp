@@ -116,9 +116,10 @@ def test_render_with_cir_defs():
                                        defs=defs)
     # V(IN) is Hide, D(9) is not in the table: only V(OUT) remains.
     assert info["columns"] == ["V(OUT)"]
-    # XRng / YRng from the first visible definition.
+    # XRng from the first visible definition; YRng 120,-80 is stale
+    # for amplitude-1 data (span ratio < 10%) -> GUI Auto range.
     assert info["x_range"] == [0.0, 8e-4]
-    assert info["y_range"] == [120.0, -80.0]
+    assert info["y_range"] == [1.5, -1.0]
 
 
 def test_render_explicit_y_range():
@@ -179,6 +180,18 @@ def test_render_dec_lane():
     data, info = waveform.render_waveform(table, width=1255)
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     assert info["digital"] is True
+
+
+def test_render_digital_cursor_snaps_to_sample():
+    # Cursors between samples: digital readouts snap to the nearest
+    # data point (GUI shows 0/1, never an interpolated 0.5).
+    _, info = waveform.render_waveform(
+        numeric.parse_waveform_table(DIGITAL_TNO), width=1255,
+        cursors_pair=(2.5e-8, 3.5e-8), left_column="D(1)",
+        right_column="D(1)")
+    cols = {c["column"]: c for c in info["cursors"]["columns"]}
+    assert (cols["D(1)"]["left"], cols["D(1)"]["right"]) == (1.0, 0.0)
+    assert (cols["D(2)"]["left"], cols["D(2)"]["right"]) == (0.0, 1.0)
 
 
 def test_render_missing_table_rejected():
