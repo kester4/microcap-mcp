@@ -87,10 +87,14 @@ def build_batch_lines(
 
 
 def _find_output_file(directory: Path, stem: str, ext: str) -> Path | None:
-    for p in directory.iterdir():
-        if p.is_file() and p.stem.lower() == stem.lower() and p.suffix.lower() == "." + ext.lower():
-            return p
-    return None
+    matches = [p for p in directory.iterdir()
+               if p.is_file() and p.stem.lower() == stem.lower()
+               and p.suffix.lower() == "." + ext.lower()]
+    if not matches:
+        return None
+    # Prefer the freshest file: a stale <nof>.TNO from an earlier run
+    # must never shadow the file this run just produced.
+    return max(matches, key=lambda p: p.stat().st_mtime)
 
 
 def _apage_names(circuit_path: Path) -> dict[str, str]:
@@ -148,6 +152,16 @@ def run_batch(
             backup = target.with_name(target.stem + ".prev" + target.suffix)
             target.replace(backup)
             backups[str(target)] = backup
+    # Remove stale numeric outputs for this circuit/nof before the
+    # run: Micro-Cap ignores /NOF and names the output after the
+    # circuit stem, so a leftover <nof>.<ext> would otherwise be
+    # parsed as if it were this run's result.
+    for stem in {circuit_path.stem, nof} - {None}:
+        for analysis in analyses:
+            ext = EXT_BY_FLAG.get(ANALYSIS_FLAGS.get(analysis.lower(), ""), "")
+            stale = _find_output_file(workdir, stem, ext) if ext else None
+            if stale:
+                stale.unlink(missing_ok=True)
     batch_path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     args = [str(install.exe)]
     if save_analysis:

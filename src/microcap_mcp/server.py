@@ -816,7 +816,6 @@ def microcap_run_analysis(
         return {"ok": False, "error": str(exc)}
 
 
-@mcp.tool()
 def _eng_str(value: float) -> str:
     """Short engineering string for a time step, e.g. 0.0001 -> '100u'."""
     for suffix, scale in (("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12)):
@@ -833,6 +832,7 @@ def _default_printstep(path: str, tstop: str, npts: int) -> str:
     return _eng_str(stop / (npts - 1)) if stop and npts > 1 else "1u"
 
 
+@mcp.tool()
 def microcap_run_transient(
     path: str,
     printstep: str | None = None,
@@ -842,6 +842,7 @@ def microcap_run_transient(
     print_expressions: list[str] | None = None,
     tstep: str | None = None,
     nof: str | None = None,
+    compact: bool = False,
 ) -> dict:
     """Run transient analysis on a .ckt (sets .TRAN/.PRINT) or a .cir.
 
@@ -861,8 +862,21 @@ def microcap_run_transient(
                     "npts": npts, "temp": temp}
     if tstep is not None:
         params["tstep"] = tstep
-    return _run_spice_analysis(path, "transient", params,
-                               print_expressions, "TRAN", nof=nof)
+    result = _run_spice_analysis(path, "transient", params,
+                                 print_expressions, "TRAN", nof=nof)
+    if compact and result.get("ok"):
+        # Drop the full row dump (thousands of tokens for long runs);
+        # the .TNO file path stays for microcap_peak_valley etc.
+        for entry in result.get("outputs", {}).values():
+            parsed = entry.get("parsed") or {}
+            table = parsed.get("waveform_table")
+            if table and "rows" in table:
+                parsed["waveform_table"] = {
+                    **{k: v for k, v in table.items() if k != "rows"},
+                    "row_count": len(table["rows"]),
+                    "rows_omitted": True,
+                }
+    return result
 
 
 def _parse_freq(value) -> float | None:
