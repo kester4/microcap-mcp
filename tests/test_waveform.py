@@ -64,7 +64,7 @@ def test_render_plain_analog():
     assert info["digital"] is False
     assert info["x_range"] == [0.0, 8e-4]
     assert info["markers"] == []
-    assert info["size"][0] == 1200
+    assert info["size"][0] == 1520
 
 
 def test_render_peak_valley_markers():
@@ -131,6 +131,22 @@ def test_render_bad_markers_rejected():
     with pytest.raises(ValueError):
         waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
                                  markers="bogus")
+
+
+def test_render_cursor_columns_and_mode():
+    # Peak mode: Left on the first local peak, Right on the next.
+    _, info = waveform.render_waveform(
+        numeric.parse_waveform_table(SINE_TNO), columns=["V(OUT)"],
+        cursor_mode="peak", left_column="V(OUT)", right_column="V(OUT)")
+    assert info["cursors"]["left_x"] == 2e-4
+    # V(OUT) has a single local peak: both cursors land on it.
+    assert info["cursors"]["right_x"] == 2e-4
+    assert info["cursors"]["left_column"] == "V(OUT)"
+    # Explicit pair wins over cursor_mode.
+    _, info = waveform.render_waveform(
+        numeric.parse_waveform_table(SINE_TNO), cursor_mode="peak",
+        cursors_pair=(0.0, 8e-4))
+    assert info["cursors"]["left_x"] == 0.0
 
 
 def test_render_missing_table_rejected():

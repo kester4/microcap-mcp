@@ -589,9 +589,12 @@ def microcap_render_waveform(
     markers: str = "none",
     prominence: float = 0.0,
     cursors_pair: list[float] | None = None,
+    left_column: str | None = None,
+    right_column: str | None = None,
+    cursor_mode: str | None = None,
     y_range: list[float] | None = None,
     filename: str | None = None,
-    width: int = 1200,
+    width: int = 1520,
     log_x: bool = False,
 ) -> dict:
     """Render a .TNO/.ANO/.DNO waveform table as a Micro-Cap Scope picture.
@@ -618,11 +621,13 @@ def microcap_render_waveform(
         defs = waveform.parse_waveform_defs(p.read_text(errors="ignore"))
     try:
         data, info = waveform.render_waveform(
-            table, title=Path(path).stem,
+            table, title=Path(path).name,
             columns=columns, defs=defs,
             y_range=tuple(y_range) if y_range else None,
             markers=markers, prominence=prominence,
             cursors_pair=tuple(cursors_pair) if cursors_pair else None,
+            left_column=left_column, right_column=right_column,
+            cursor_mode=cursor_mode,
             width=width, log_x=log_x)
     except ImportError as exc:
         return {"ok": False, "error": f"Pillow is required to render waveforms: {exc}"}
@@ -646,8 +651,11 @@ def microcap_run_transient_plot(
     markers: str = "none",
     prominence: float = 0.0,
     cursors_pair: list[float] | None = None,
+    left_column: str | None = None,
+    right_column: str | None = None,
+    cursor_mode: str | None = None,
     filename: str | None = None,
-    width: int = 1200,
+    width: int = 1520,
 ) -> dict:
     """Run transient analysis and render the Scope picture in one call.
 
@@ -676,9 +684,11 @@ def microcap_run_transient_plot(
         return run
     try:
         data, info = waveform.render_waveform(
-            table, title=Path(path).stem, markers=markers,
+            table, title=Path(path).name, markers=markers,
             prominence=prominence,
             cursors_pair=tuple(cursors_pair) if cursors_pair else None,
+            left_column=left_column, right_column=right_column,
+            cursor_mode=cursor_mode,
             width=width)
     except (ImportError, ValueError, IndexError) as exc:
         run["plot_error"] = str(exc)
