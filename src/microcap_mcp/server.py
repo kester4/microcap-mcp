@@ -348,7 +348,22 @@ def microcap_create_spice(
         return {"ok": False, "error": str(exc)}
     dest = safe_output_path(filename)
     dest.write_text(text, encoding="ascii")
-    return {"ok": True, "path": str(dest), "text": text}
+    warnings: list[str] = []
+    for c in components:
+        if c.get("kind") == "subckt" and c.get("model"):
+            try:
+                hits = catalog.search_models(_install(), c["model"], limit=5)
+            except Exception:
+                hits = []
+            if hits and all(h.get("binary") for h in hits):
+                warnings.append(
+                    f"subckt model {c['model']!r} exists only in binary "
+                    f".lbr libraries ({', '.join(h['file'] for h in hits)}); "
+                    ".INCLUDE/.LIB of a .lbr does not resolve it in batch "
+                    "('Can't find subckt ...'). Use a .cir schematic "
+                    "(microcap_create_schematic_free) instead - the GUI "
+                    "resolves binary-library models there.")
+    return {"ok": True, "path": str(dest), "text": text, "warnings": warnings}
 
 
 @mcp.tool()
