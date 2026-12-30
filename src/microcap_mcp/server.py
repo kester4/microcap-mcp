@@ -27,8 +27,9 @@ from .config import (
     safe_output_path,
     workdir,
 )
-from .spice import (Component, analysis_to_directives, build_spice_text,
-                    parse_spice_text, source_dc_value, validate_print_expressions)
+from .spice import (Component, _parse_eng, analysis_to_directives,
+                    build_spice_text, parse_spice_text, source_dc_value,
+                    validate_print_expressions)
 
 mcp = FastMCP("microcap")
 
@@ -72,6 +73,14 @@ def _component_from_dict(d: dict) -> Component:
             f"component {d.get('part', '?')}: params must be a dict, "
             f"got {type(params).__name__} (e.g. {params!r}); use "
             '{"voff": 0, "va": 66, "freq": 50} for SIN sources')
+    # X* names are subckt calls in SPICE; a voltage/current source
+    # named X5 becomes "X5 ... <model>" and batch fails with
+    # "Can't find subckt".  Reject early instead of writing a bad file.
+    part = str(d.get("part", ""))
+    if part[:1].upper() == "X" and d.get("kind") in ("voltage_source", "current_source"):
+        raise ValueError(
+            f"component {part}: X* names are subckt calls in SPICE; "
+            f"use a V* / I* name for a {d.get('kind')}")
     # Top-level ic/initial/ic_value become params.ic (C/L only).
     for alias in _IC_ALIASES:
         if alias in d and d[alias] is not None:
@@ -656,7 +665,7 @@ def microcap_render_waveform(
 @mcp.tool()
 def microcap_run_transient_plot(
     path: str,
-    printstep: str = "1u",
+    printstep: str | None = None,
     tstop: str = "10m",
     npts: int = 101,
     temp: float = 27,
@@ -681,7 +690,9 @@ def microcap_run_transient_plot(
     returns the batch plot image only (no waveform table), so
     "plot_error" explains why no PNG was rendered.
     """
-    params: dict = {"printstep": printstep, "tstop": tstop,
+    if printstep is None and Path(path).suffix.lower() == ".ckt":
+        printstep = _default_printstep(path, tstop, npts)
+    params: dict = {"printstep": printstep or "1u", "tstop": tstop,
                     "npts": npts, "temp": temp}
     if tstep is not None:
         params["tstep"] = tstep
@@ -806,9 +817,25 @@ def microcap_run_analysis(
 
 
 @mcp.tool()
+def _eng_str(value: float) -> str:
+    """Short engineering string for a time step, e.g. 0.0001 -> '100u'."""
+    for suffix, scale in (("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12)):
+        if value >= scale:
+            mant = value / scale
+            return f"{mant:g}{suffix}" if mant >= 1 else f"{mant:g}"
+    return f"{value:g}"
+
+
+def _default_printstep(path: str, tstop: str, npts: int) -> str:
+    """printstep from npts/tstop (a fixed 1u over a long tstop writes
+    a multi-MB .TNO and can flood the MCP stdout)."""
+    stop = _parse_eng(tstop)
+    return _eng_str(stop / (npts - 1)) if stop and npts > 1 else "1u"
+
+
 def microcap_run_transient(
     path: str,
-    printstep: str = "1u",
+    printstep: str | None = None,
     tstop: str = "10m",
     npts: int = 101,
     temp: float = 27,
@@ -828,7 +855,9 @@ def microcap_run_transient(
     output base (Micro-Cap adds .TNO/.ANO/.DNO) instead of the
     circuit stem, so repeated runs don't overwrite each other.
     """
-    params: dict = {"printstep": printstep, "tstop": tstop,
+    if printstep is None and Path(path).suffix.lower() == ".ckt":
+        printstep = _default_printstep(path, tstop, npts)
+    params: dict = {"printstep": printstep or "1u", "tstop": tstop,
                     "npts": npts, "temp": temp}
     if tstep is not None:
         params["tstep"] = tstep
@@ -1289,7 +1318,7 @@ def _peak_valley_from_run(run: dict, kind: str, columns=None,
 @mcp.tool()
 def microcap_run_transient_peak_valley(
     path: str,
-    printstep: str = "1u",
+    printstep: str | None = None,
     tstop: str = "10m",
     npts: int = 101,
     temp: float = 27,
@@ -1312,7 +1341,9 @@ def microcap_run_transient_peak_valley(
     ``tstep`` is the maximum time step, ``nof`` the numeric output
     base name, ``prominence`` filters rounding-level local extrema.
     """
-    params: dict = {"printstep": printstep, "tstop": tstop,
+    if printstep is None and Path(path).suffix.lower() == ".ckt":
+        printstep = _default_printstep(path, tstop, npts)
+    params: dict = {"printstep": printstep or "1u", "tstop": tstop,
                     "npts": npts, "temp": temp}
     if tstep is not None:
         params["tstep"] = tstep

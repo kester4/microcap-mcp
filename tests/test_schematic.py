@@ -77,13 +77,19 @@ def test_dclock_is_macro_with_param_attrs():
 
 def test_filter_binary_models_drops_library_definitions(tmp_path):
     from microcap_mcp.config import MicroCapInstall
-    (tmp_path / "on_semi.lbr").write_bytes(b"\x00\x01 2N2222 \x00 LF155A")
+    (tmp_path / "on_semi.lbr").write_bytes(b"\x00\x01 2N2222 \x00 LF155A \x00 Generic")
+    (tmp_path / "cs.lib").write_text(".MODEL 2N2222 NPN (IS=2.20f)\n")
     inst = MicroCapInstall(library_dir=tmp_path)
     kept, dropped = schematic._filter_binary_models(
         [".MODEL 2N2222 NPN (IS=2.20f)",
          ".MODEL V16SIN SIN (A=70 F=50)",
-         ".MODEL $GENERIC D (BV=500)"], inst)
-    assert kept == [".MODEL V16SIN SIN (A=70 F=50)", ".MODEL $GENERIC D (BV=500)"]
+         ".MODEL $GENERIC D (BV=500)",
+         ".MODEL Generic D (IS=1E-14 RS=0.5 N=1 BV=100 IBV=1U)"], inst)
+    # 2N2222 is a text-library definition (would override the binary
+    # one); $GENERIC and a user-defined Generic are custom - kept
+    # even though "Generic" appears as bytes in the .lbr.
+    assert kept == [".MODEL V16SIN SIN (A=70 F=50)", ".MODEL $GENERIC D (BV=500)",
+                    ".MODEL Generic D (IS=1E-14 RS=0.5 N=1 BV=100 IBV=1U)"]
     assert dropped == [".MODEL 2N2222 NPN (IS=2.20f)"]
 
 
@@ -92,6 +98,7 @@ def test_filter_binary_models_keeps_source_models_with_library_names(tmp_path):
     # SIN definition must override the library default, not be dropped.
     from microcap_mcp.config import MicroCapInstall
     (tmp_path / "utility.lbr").write_bytes(b"\x00 60HZ \x00 PULSE1 \x00 LF155A")
+    (tmp_path / "ltopamp.lib").write_text(".MODEL LF155A OPA (GBW=1M)\n")
     inst = MicroCapInstall(library_dir=tmp_path)
     kept, dropped = schematic._filter_binary_models(
         [".MODEL 60HZ SIN (A=100m F=600)",

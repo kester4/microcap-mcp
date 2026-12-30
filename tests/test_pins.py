@@ -132,6 +132,5 @@ def test_wire_warnings_short_and_interior_pin():
     # Pin of R2 in the interior of a horizontal wire.
     w = _wire_warnings(comps, [((100, 300), (200, 300))], TEMPLATE)
     assert any("interior" in s for s in w)
-    # Endpoint on no pin.
-    w = _wire_warnings(comps, [((100, 200), (110, 200))], TEMPLATE)
-    assert any("not on any component pin" in s for s in w)
+    # Elbow junction (endpoint on no pin) is legitimate: no warning.
+    assert _wire_warnings(comps, [((100, 200), (110, 200))], TEMPLATE) == []

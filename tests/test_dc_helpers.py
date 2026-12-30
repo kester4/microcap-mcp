@@ -1,4 +1,6 @@
-from microcap_mcp.server import _cir_dc_source, microcap_run_analysis, microcap_run_operating_point
+from microcap_mcp.server import (_cir_dc_source, _component_from_dict,
+                                 _default_printstep, microcap_run_analysis,
+                                 microcap_run_operating_point)
 from microcap_mcp.spice import source_dc_value, validate_print_expressions
 
 CKT = "* t\nV1 IN 0 DC 20\nV2 OUT 0 DC 25\nR1 IN OUT 100\nR3 OUT 0 25\nQ1 OUT IN 0 2N2222\n.END\n"
@@ -32,6 +34,20 @@ def test_run_analysis_op_rejected_with_guidance():
     result = microcap_run_analysis("nonexistent.ckt", ["op"])
     assert result["ok"] is False
     assert "microcap_run_operating_point" in result["error"]
+
+
+def test_default_printstep_from_npts_tstop():
+    assert _default_printstep("x.ckt", "10m", 101) == "100u"
+    assert _default_printstep("x.ckt", "150m", 51) == "3m"
+    assert _default_printstep("x.ckt", "10m", 1) == "1u"
+
+
+def test_x_name_rejected_for_voltage_source():
+    import pytest
+    with pytest.raises(ValueError, match="X\\* names are subckt"):
+        _component_from_dict({"kind": "voltage_source", "part": "X5",
+                              "nodes": ["IN", "0"], "source_type": "SIN",
+                              "params": {"va": 1, "freq": 50}})
 
 
 def test_run_operating_point_cir_rejected(tmp_path):

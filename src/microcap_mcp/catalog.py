@@ -18,7 +18,7 @@ def list_examples(install: MicroCapInstall, kind: str = "all", limit: int = 200)
         suffix = p.suffix.lower()
         if kind == "schematic" and suffix != ".cir":
             continue
-        if kind == "spice" and suffix not in (".ckt", ".cir"):
+        if kind == "spice" and suffix != ".ckt":
             continue
         if kind == "all" and suffix not in (".cir", ".ckt"):
             continue

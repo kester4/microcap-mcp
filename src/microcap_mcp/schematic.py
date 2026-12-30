@@ -432,11 +432,17 @@ def _filter_binary_models(model_lines: list[str] | None,
     kept, dropped = [], []
     for line in model_lines:
         m = re.match(r"\s*\.MODEL\s+(\S+)", line, re.I)
-        if m and not _is_source_model_line(line) \
-                and catalog.model_in_binary_library(install, m.group(1)):
-            dropped.append(line)
-        else:
-            kept.append(line)
+        # Drop only .MODEL lines copied from a *text* library (they
+        # would override the binary library's parameters).  A byte
+        # search of .lbr files is not enough: short names like
+        # "Generic" appear in binary libraries as part of $GENERIC
+        # etc., yet a user-defined .MODEL Generic must be kept.
+        # Names starting with $ are custom by definition.
+        drop = False
+        if m and not _is_source_model_line(line) and not m.group(1).startswith("$"):
+            hits = catalog.search_models(install, m.group(1), limit=5)
+            drop = any(h.get("kind") for h in hits)
+        (dropped if drop else kept).append(line)
     return (kept or None), dropped
 
 
@@ -1028,9 +1034,9 @@ def _wire_warnings(components, wires, src: str) -> list[str]:
                 out.append(
                     f"wire {a}-{b} joins both pins of two-terminal part "
                     f"{part} (short circuit) - check pin positions")
-        for end in (a, b):
-            if end not in all_pins:
-                out.append(f"wire endpoint {end} is not on any component pin")
+        # (Endpoints not on a pin are legitimate elbow junctions, so
+        # they are not flagged - only shorts and pin-in-interior,
+        # which silently merge nets, are reported.)
         # pin in the interior of this segment (not at an endpoint)
         for pos, label in all_pins.items():
             if pos in (a, b):
