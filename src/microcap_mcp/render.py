@@ -3,10 +3,11 @@
 Batch ``/ic`` (circuit image) hangs in non-interactive ``mc12 @batch``
 mode on this install, and there is no other GUI-free export, so the
 image is drawn from the file itself: [shapedef] primitives (Line,
-PolyLine, Arc, Ellipse, Rectangle, Root, Current) are transformed
-with the same Rot transforms as pin positions, wires are drawn as
-[Wire] segments, and Style=8192 attributes plus [Grid Text] labels
-are drawn at their ON/Px positions.  This is a faithful schematic
+PolyLine, Arc, Ellipse, Rectangle, Root, Current, Block/BlockLine,
+Text+TextInfo) are transformed with the same Rot transforms as pin
+positions, wires are drawn as [Wire] segments, and Style=8192
+attributes plus [Grid Text] labels are drawn at their ON/Px
+positions.  This is a faithful schematic
 drawing for protocol reports, not a GUI screenshot: no Dynamic DC
 annotations (node voltages/currents) are baked in — pass ``labels``
 to add them from a numeric run.
@@ -53,7 +54,15 @@ def _page_colors(text: str) -> dict[str, tuple[int, int, int]]:
 
 
 def _nums(s: str) -> list[float]:
-    return [float(t) for t in s.split(",") if t.strip() != ""]
+    # Tolerate trailing flags such as "Ellipse=...,SOLID" (old .cir
+    # files): non-numeric tokens are not coordinates.
+    out: list[float] = []
+    for t in s.split(","):
+        try:
+            out.append(float(t))
+        except ValueError:
+            continue
+    return out
 
 
 def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
@@ -108,14 +117,39 @@ def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
                     n = _nums(val)
                     if len(n) >= 4:
                         prims.append(("current", (n[0], n[1]), (n[2], n[3])))
+                elif key == "Block":
+                    # Block=x1,y1,x2,y2,... followed by BlockLine
+                    # entries: the rectangle plus one pin stub per
+                    # "Line" entry (AtoD/DtoA, DIP packages, three-phase
+                    # transformers).  "None" entries draw no stub.
+                    n = _nums(val)
+                    if len(n) >= 4:
+                        stubs: list[tuple[str, float, float]] = []
+                        while i < len(lines) and lines[i].strip().startswith("BlockLine="):
+                            bm = re.match(r'BlockLine="([^"]+)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)',
+                                          lines[i].strip())
+                            i += 1
+                            if bm:
+                                stubs.append((bm.group(1), float(bm.group(2)), float(bm.group(3))))
+                        prims.append(("block", (n[0], n[1], n[2], n[3]), stubs))
                 elif key == "Root":
                     m = re.match(r'"([^"]+)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)', val)
                     if m:
                         prims.append(("root", m.group(1), float(m.group(2)), float(m.group(3))))
                 elif key == "Text":
-                    m = re.match(r'"([^"]*)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)', val)
+                    # V12 form: bare Text="..." then a TextInfo line
+                    # whose first two numbers are the text origin.
+                    # V9 form: Text="...",x,y,... on one line.
+                    m = re.match(r'"([^"]*)"\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+))?', val)
                     if m:
-                        prims.append(("text", m.group(1), float(m.group(2)), float(m.group(3))))
+                        text = m.group(1).replace("\\n", "\n")
+                        if m.group(2) is not None:
+                            prims.append(("text", text, float(m.group(2)), float(m.group(3))))
+                        elif i < len(lines) and lines[i].strip().startswith("TextInfo="):
+                            info = _nums(lines[i].partition("=")[2])
+                            i += 1
+                            if len(info) >= 2:
+                                prims.append(("text", text, info[0], info[1]))
                 elif key in ("PolyOpen", "PolyClosed"):
                     pts: list[tuple[float, float]] = []
                     while i < len(lines) and lines[i].strip().startswith("PolyLine="):
@@ -259,6 +293,20 @@ def _expand_shape(prims, shapes, rot, offset, seen):
                    _xform((prim[2][0] + offset[0], prim[2][1] + offset[1]), rot))
         elif kind == "poly":
             yield ("poly", [_xform((p[0] + offset[0], p[1] + offset[1]), rot) for p in prim[1]], prim[2])
+        elif kind == "block":
+            x1, y1, x2, y2 = prim[1]
+            a = _xform((x1 + offset[0], y1 + offset[1]), rot)
+            b = _xform((x2 + offset[0], y2 + offset[1]), rot)
+            yield ("rect", (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])))
+            for stub_kind, sx, sy in prim[2]:
+                if stub_kind == "None":
+                    continue
+                # Stub runs horizontally from the outer point to the
+                # rectangle edge on its side (Inv/Clock variants keep
+                # the line; their bubble is sub-pixel detail).
+                inner = (x1, sy) if sx < x1 else (x2, sy)
+                yield ("line", _xform((sx + offset[0], sy + offset[1]), rot),
+                       _xform((inner[0] + offset[0], inner[1] + offset[1]), rot))
         elif kind in ("ellipse", "rect"):
             x1, y1, x2, y2 = prim[1]
             a = _xform((x1 + offset[0], y1 + offset[1]), rot)
@@ -417,8 +465,17 @@ def render_schematic(text: str, *, scale: int = 2,
     # an analog (non-digital) component's pin when the net has one
     # (lab_3/circuit2: box 1 sits on the resistor, not the DClock).
     from .schematic import pin_position as _pin_position
-    _DIGITAL_DEFS = {"Macro", "AND", "OR", "NAND", "NOR", "INV",
-                     "JKFF", "PULLUP", "STIM", "XOR", "XNOR", "BUFFER"}
+    def _is_digital_def(defn: str) -> bool:
+        # Tri-state gates in Standard.cmp carry Definition=AND3 etc.
+        if defn in {"Macro", "JKFF", "DFF", "DLTCH", "SRFF", "PULLUP",
+                    "PULLDN", "STIM", "FSTIM", "XOR", "XNOR", "BUFFER",
+                    "DLYLINE", "PLAND", "PLOR", "PLANDC", "PINDLY",
+                    "ADC", "DAC", "O", "N", "DIGITAL STATE"}:
+            return True
+        # Gate definitions with a trailing digit are the tri-state
+        # quirk (AND3 for And2_T): strip digits and match the base.
+        return defn.rstrip("0123456789") in {"AND", "OR", "NAND", "NOR",
+                                             "INV", "BUF"}
     ordered_pins: list[tuple[int, int]] = []
     ordered_digital: list[bool] = []
     macro_pin_positions: set[tuple[int, int]] = set()
@@ -433,7 +490,7 @@ def render_schematic(text: str, *, scale: int = 2,
             for _pin_name, x, y, _label in meta[1]:
                 pos = _pin_position(px, rot, (x, y))
                 ordered_pins.append(pos)
-                ordered_digital.append(meta[0] in _DIGITAL_DEFS)
+                ordered_digital.append(_is_digital_def(meta[0]))
                 if meta[0] == "Macro":
                     macro_pin_positions.add(pos)
         else:

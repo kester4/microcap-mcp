@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import catalog, cirfile
+from . import catalog, cirfile, primitives
 from .config import MicroCapInstall
 
 # schematic name -> (attribute key, SPICE kind)
@@ -39,18 +39,25 @@ TWO_TERMINAL = {
 # C:\MC12\DATA examples (SYSTEM1, F2, ...).
 VALUE_ATTR = {
     # Dependent sources: VALUE is the gain / transfer expression.
-    "VofV": "VALUE", "IofV": "VALUE", "EVOFV": "VALUE",
-    "GIOFV": "VALUE", "HVOFI": "VALUE", "FIOFI": "VALUE",
+    "VofV": "VALUE", "IofV": "VALUE", "VofI": "VALUE", "IofI": "VALUE",
+    "EVOFV": "VALUE", "GIOFV": "VALUE", "HVOFI": "VALUE", "FIOFI": "VALUE",
     # Function sources: VALUE is the expression (NTVofV uses TABLE).
-    "NFV": "VALUE", "NFI": "VALUE", "NTlofl": "VALUE",
-    "NTlofV": "VALUE", "NTVofl": "VALUE", "NTVofV": "VALUE",
+    # (Names are the Standard.cmp ones: NTIofI/NTIofV/NTVofI/NTVofV;
+    # the old LFlofl-style spellings are kept as harmless aliases.)
+    "NFV": "VALUE", "NFI": "VALUE", "NTIofI": "VALUE",
+    "NTIofV": "VALUE", "NTVofI": "VALUE", "NTVofV": "VALUE",
+    "NTlofl": "VALUE", "NTlofV": "VALUE", "NTVofl": "VALUE",
     # Laplace sources: LAPLACE is the transfer function.
+    "LFIofI": "LAPLACE", "LFIofV": "LAPLACE", "LFVofI": "LAPLACE",
+    "LFVofV": "LAPLACE", "LTIofI": "LAPLACE", "LTIofV": "LAPLACE",
+    "LTVofI": "LAPLACE", "LTVofV": "LAPLACE",
     "LFlofl": "LAPLACE", "LFlovV": "LAPLACE", "LFVofl": "LAPLACE",
-    "LFVofV": "LAPLACE",
     # Z-transform sources: ZEXP is the Z expression.
     "ZIofI": "ZEXP", "ZIofV": "ZEXP", "ZVofI": "ZEXP", "ZVofV": "ZEXP",
     # Remaining waveform / passive sources.
     "ISource": "VALUE", "Transformer": "VALUE",
+    "Fixed Analog": "VALUE", "Fixed Digital": "VALUE",
+    "Current Meter": "VALUE",
 }
 # Free-builder item keys -> [Attr] key, for multi-attribute parts
 # (macros, function/Laplace/Z sources, TLine, K, ...).
@@ -153,20 +160,27 @@ def _digital_attrs(item: dict) -> list[tuple[str, str]]:
     Pullup is a power rail, not a gate: hand-built files give it only
     I/O MODEL / IO_LEVEL / POWER NODE / GROUND NODE.
     """
-    if item.get("name") == "Pullup":
+    if item.get("name") in ("Pullup", "Pulldown"):
         return [
             ("I/O MODEL", item.get("io_model", "IO_STD")),
             ("IO_LEVEL", _numeric_attr(item, "io_level")),
             ("POWER NODE", "$G_DPWR"),
             ("GROUND NODE", "$G_DGND"),
         ]
-    if item.get("name") == "Stim1":
-        # Stim1 is a digital source, not a gate: hand-built files give
-        # it I/O MODEL / TIMESTEP / IO_LEVEL / POWER / GROUND, plus
-        # FORMAT and COMMAND (the latter two come via "attrs").
+    if item.get("name", "").startswith(("Stim", "FStim")):
+        # Stimulus sources are digital sources, not gates: hand-built
+        # files give them I/O MODEL / TIMESTEP / IO_LEVEL / POWER /
+        # GROUND, plus FORMAT and COMMAND (via "attrs" for Stim*).
         return [
             ("I/O MODEL", item.get("io_model", "IO_STD")),
             ("TIMESTEP", _numeric_attr(item, "timestep")),
+            ("IO_LEVEL", _numeric_attr(item, "io_level")),
+            ("POWER NODE", "$G_DPWR"),
+            ("GROUND NODE", "$G_DGND"),
+        ]
+    if item.get("name") == "Fixed Digital":
+        return [
+            ("I/O MODEL", item.get("io_model", "IO_STD")),
             ("IO_LEVEL", _numeric_attr(item, "io_level")),
             ("POWER NODE", "$G_DPWR"),
             ("GROUND NODE", "$G_DGND"),
@@ -273,6 +287,13 @@ def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | 
             continue
         if "Version=12" not in text[:400]:
             continue
+        # Usable templates must have a component region to replace:
+        # title-block-only files (e.g. 3d1.CIR) have [Circuit] and
+        # [Schematic] but no [Comp]/[Wire] between them.
+        circ = text.find("[Circuit]")
+        if circ < 0 or text.find("[Schematic]", circ) < 0 \
+                or not re.search(r"\n\[(Comp|Wire)\]\n", text[circ:]):
+            continue
         have = set(re.findall(r"\[compdef\]\nName=([^\n]+)", text))
         score = len(set(needed_names) & have)
         # Prefer full coverage, then single-section templates.
@@ -297,13 +318,21 @@ def _block_by_name(text: str, header: str, name: str) -> str | None:
     return m.group(0) if m else None
 
 
+def _shape_name_of(comp_block: str) -> str | None:
+    m = re.search(r"^Shape=([^\n]+)", comp_block, re.M)
+    return m.group(1) if m else None
+
+
 def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) -> str:
     """Copy [compdef]/[shapedef] blocks for names the template lacks.
 
-    Some primitives (e.g. Nand2/Nor2) only have compdefs in old V9
-    example files, while the V12 templates used for the rest of the
-    circuit do not.  Injecting the missing definitions into the header
-    (before [Circuit]) lets Micro-Cap load the generated file.
+    Sources, in order: DATA example .cir files (old V9 files hold
+    e.g. Nand2/Nor2), then ``Standard.cmp``/``standard.shp`` (the
+    GUI's own database — the only source for most red primitives:
+    SMPS, three-phase transformers, AtoD/DtoA, tri-state gates),
+    then the built-in Pullup/Or4 blocks.  Injecting the definitions
+    into the header (before [Circuit]) lets Micro-Cap load the
+    generated file.
     """
     present_comp = set(re.findall(r"\[compdef\]\nName=([^\n]+)", src))
     present_shape = set(re.findall(r"\[shapedef\]\nName=([^\n]+)", src))
@@ -312,53 +341,55 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
         return src
     comp_blocks: dict[str, str] = {}
     shape_blocks: dict[str, str] = {}
-    if not install.data_dir:
-        for name in missing:
-            if name in BUILTIN_COMPDEFS:
-                comp_blocks[name], shape_blocks[name] = BUILTIN_COMPDEFS[name]
-        if not comp_blocks:
-            return src
-    for p in (install.data_dir.rglob("*.cir") if install.data_dir else []):
-        try:
-            text = p.read_text(errors="ignore")
-        except OSError:
-            continue
-        for name in missing:
-            if name in comp_blocks:
+    prim = primitives.load_primitives(install)
+
+    def data_block(header: str, name: str) -> str | None:
+        if not install.data_dir:
+            return None
+        for p in install.data_dir.rglob("*.cir"):
+            try:
+                text = p.read_text(errors="ignore").replace("\r\n", "\n")
+            except OSError:
                 continue
-            block = _block_by_name(text, "compdef", name)
-            if block:
-                comp_blocks[name] = block
-        for name, block in list(comp_blocks.items()):
-            shape = re.search(r"^Shape=([^\n]+)", block, re.M)
-            if shape and shape.group(1) not in present_shape and shape.group(1) not in shape_blocks:
-                shape_blocks[shape.group(1)] = _block_by_name(text, "shapedef", shape.group(1)) or ""
-        if len(comp_blocks) == len(missing):
-            # shapes may still be needed; keep scanning for them
-            if all(s in shape_blocks or s in present_shape
-                   for s in (re.search(r"^Shape=([^\n]+)", b, re.M).group(1)
-                             for b in comp_blocks.values() if re.search(r"^Shape=([^\n]+)", b, re.M))):
-                break
-    # Names with no compdef in DATA (e.g. Pullup): use built-in blocks.
+            found = _block_by_name(text, header, name)
+            if found:
+                return found
+        return None
+
+    def shape_from_anywhere(name: str) -> str | None:
+        if name in present_shape or name in shape_blocks:
+            return None
+        # standard.shp is the GUI's own database and covers every
+        # red primitive; DATA examples are the fallback.
+        found = prim.shape_block(name)
+        if found:
+            return found
+        return data_block("shapedef", name)
+
     for name in missing:
+        block = prim.compdef_block(name)
+        if not block and install.data_dir:
+            block = data_block("compdef", name)
+        if block:
+            comp_blocks[name] = block
         if name not in comp_blocks and name in BUILTIN_COMPDEFS:
             comp_blocks[name], shape_blocks[name] = BUILTIN_COMPDEFS[name]
+    for block in comp_blocks.values():
+        shape = _shape_name_of(block)
+        if shape and shape not in present_shape and shape not in shape_blocks:
+            found = shape_from_anywhere(shape)
+            if found:
+                shape_blocks[shape] = found
     # follow Root= references of collected shapes
     queue = list(shape_blocks)
     while queue:
         block = shape_blocks[queue.pop()]
         root = re.search(r'^Root="([^"]+)"', block, re.M)
         if root and root.group(1) not in present_shape and root.group(1) not in shape_blocks:
-            for p in install.data_dir.rglob("*.cir"):
-                try:
-                    text = p.read_text(errors="ignore")
-                except OSError:
-                    continue
-                found = _block_by_name(text, "shapedef", root.group(1))
-                if found:
-                    shape_blocks[root.group(1)] = found
-                    queue.append(root.group(1))
-                    break
+            found = shape_from_anywhere(root.group(1))
+            if found:
+                shape_blocks[root.group(1)] = found
+                queue.append(root.group(1))
     if not comp_blocks:
         return src
     insert = "".join(b.rstrip() + "\n\n" for b in
@@ -433,6 +464,27 @@ def find_template_with_pins(install: MicroCapInstall, name: str) -> Path | None:
     return None
 
 
+def lookup_pin_positions(install: MicroCapInstall, name: str,
+                         px: tuple[int, int], rot: int = 0) -> dict[str, tuple[int, int]] | None:
+    """Pin positions from built-ins, Standard.cmp, then DATA examples.
+
+    Returns None when no source has Pin entries for *name*.  The
+    Standard.cmp path covers every red primitive (SMPS, AtoD/DtoA,
+    tri-state gates, ...), which have no DATA example with pins.
+    """
+    builtin = builtin_pin_positions(name, px, rot)
+    if builtin:
+        return builtin
+    prim_pins = primitives.load_primitives(install).pins(name)
+    if prim_pins:
+        return {pin: pin_position(px, rot, (x, y)) for pin, x, y in prim_pins}
+    template = find_template_with_pins(install, name)
+    if template is None:
+        return None
+    pins = pin_positions(template.read_text(errors="ignore"), name, px, rot)
+    return pins or None
+
+
 # Attributes drawn on the schematic (Style=8192): the part name and
 # the primary value (resistance/capacitance/inductance, source VALUE,
 # transfer function).  MODEL and PACKAGE stay in the file but hidden,
@@ -468,9 +520,9 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
     if name == "Ground" and rot == 0:
         rot = 7
     s = f"[Comp]\nName={name}\n"
-    # Flip-flops draw their pin names inside the box only with this
-    # style (as in hand-built .cir files).
-    if name.endswith("FF"):
+    # Flip-flops/latches draw their pin names inside the box only
+    # with this style (as in hand-built .cir files).
+    if name.endswith("FF") or name in ("LATCH",):
         s += "Style=ShowPinText\n"
     s += f"Px={px[0]},{px[1]}\n"
     if rot:
@@ -989,8 +1041,8 @@ def build_schematic_free(
     for name in dict.fromkeys(needed):
         if name not in present_defs:
             warnings.append(
-                f"component {name} has no compdef/shape in template or DATA; "
-                "Micro-Cap may ignore it")
+                f"component {name} has no compdef/shape in template, DATA "
+                "or Standard.cmp; Micro-Cap may ignore it")
     start = re.search(r"\n\[(Comp|Wire)\]\n", src[src.find("[Circuit]"):])
     if not start:
         raise RuntimeError(f"template {template} has no component section")
@@ -1036,7 +1088,22 @@ def build_schematic_free(
                 attrs.append((f"Param:{k}", str(v)))
             attrs.extend(_extra_attrs({**item, "params": {}}))
         else:
-            if item.get("digital"):
+            prim = primitives.load_primitives(install)
+            definition = prim.definition(item["name"])
+            # Macro primitives (Definition=Macro, e.g. Abs, Centap,
+            # SwitchCap, Add2) need FILE=<name> + Param:* in
+            # hand-built files; default FILE to the component name
+            # when the caller gave neither "file" nor "model".
+            if definition == "Macro" and not item.get("file") and not item.get("model") \
+                    and not any(k.upper() == "FILE" for k, _v in extra):
+                attrs.append(("FILE", item["name"]))
+            # Digital primitives get the standard digital attribute
+            # set automatically (by Standard.cmp group / definition),
+            # so callers do not have to repeat "digital": True for
+            # every gate, flip-flop, converter or stimulus source.
+            # An explicit "digital": False opts out.
+            if definition != "Macro" and item.get("digital") is not False and (
+                    item.get("digital") or prim.is_digital(item["name"])):
                 attrs.extend(_digital_attrs(item))
             attrs.extend(_extra_attrs(item))
         attrs.extend(extra)
@@ -1064,6 +1131,75 @@ def build_schematic_free(
     return {"text": out, "template": str(template), "components": components,
             "wires": wires, "dropped_model_lines": dropped,
             "warnings": warnings}
+
+
+def build_primitive_gallery(install: MicroCapInstall,
+                            category: str | None = None,
+                            top: str | None = None,
+                            cols: int = 6) -> dict:
+    """One .cir per leaf menu group of a (red) primitive category.
+
+    No wires: the point is a visual reference — every component of
+    the group placed side by side so a GUI screenshot and
+    ``microcap_render_schematic`` can be compared symbol by symbol.
+    Spacing follows the component's pin/shape extent
+    (``Standard.cmp``/``standard.shp``), so wide boxes (TL494,
+    AtoD16) do not overlap neighbours.  When *category* is given
+    only that category is built; otherwise all red categories
+    (optionally restricted to one *top* group).
+    """
+    prim = primitives.load_primitives(install)
+    entries = prim.red_names()
+    if category:
+        entries = [e for e in entries if e[0] == category]
+    if top:
+        entries = [e for e in entries if e[1] == top]
+    # Split by leaf menu group (e.g. SMPS/Current Mode) so no file
+    # is too tall for a readable GUI screenshot (step 5 of the task).
+    by_group: dict[tuple[str, str], list[tuple[str, str, str, str]]] = {}
+    for entry in entries:
+        by_group.setdefault((entry[0], entry[2]), []).append(entry)
+    files: list[dict] = []
+    for (cat, subgroup), items in by_group.items():
+        # Per-component extents from pin coordinates; the row height
+        # and column width are the maxima of that row/column only,
+        # so one tall part (TL494) does not stretch the whole grid.
+        extents: list[tuple[int, int]] = []
+        for _cat, _top, _sub, name in items:
+            pins = prim.pins(name)
+            pin_x = max((abs(x) for _p, x, _y in pins), default=6) * PIN_SCALE
+            pin_y = max((abs(y) for _p, _x, y in pins), default=6) * PIN_SCALE
+            # Shape geometry can be much bigger than the pin span
+            # (AtoD16's box is 328 units tall, pins span 19).
+            shape_x = shape_y = 48
+            block = prim.shape_block(prim.info(name)["shape"]) if prim.info(name) else None
+            if block:
+                for line in block.splitlines():
+                    if "=" in line and line.split("=", 1)[0].strip() in (
+                            "Line", "PolyLine", "Rectangle", "Ellipse", "Arc", "Block"):
+                        nums = [float(t) for t in line.split("=", 1)[1].replace('"', " ").split(",")
+                                if t.strip() and re.fullmatch(r"-?\d+(?:\.\d+)?", t.strip())]
+                        if nums:
+                            shape_x = max(shape_x, max((abs(v) for v in nums[0::2]), default=0))
+                            shape_y = max(shape_y, max((abs(v) for v in nums[1::2]), default=0))
+            extents.append((max(180, pin_x + 120, shape_x + 80),
+                            max(180, pin_y + 120, shape_y + 80)))
+        col_w = [max(extents[i][0] for i in range(r, len(items), cols))
+                 for r in range(min(cols, len(items)))]
+        row_h = [max(extents[i][1] for i in range(r, len(items), cols))
+                 for r in range(0, len(items), cols)]
+        components: list[dict] = []
+        for idx, (_cat, _top, _sub, name) in enumerate(items):
+            x = 200 + sum(col_w[: idx % cols])
+            y = 200 + sum(row_h[: idx // cols])
+            components.append({"name": name, "part": f"U{idx + 1}", "px": (x, y)})
+        result = build_schematic_free(install, f"Gallery: {subgroup}", components, [])
+        slug = subgroup.replace(" ", "_").replace("/", "_").lower()
+        files.append({"category": cat, "subgroup": subgroup,
+                      "filename": f"gallery_{slug}.cir",
+                      "text": result["text"], "components": components,
+                      "warnings": result.get("warnings", [])})
+    return {"files": files}
 
 
 def compute_nets(parsed: dict) -> dict:

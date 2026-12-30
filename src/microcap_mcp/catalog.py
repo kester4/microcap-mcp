@@ -38,8 +38,35 @@ def list_libraries(install: MicroCapInstall) -> list[dict]:
     return out
 
 
-def scan_compdefs(install: MicroCapInstall, limit: int = 500) -> list[dict]:
-    """Collect unique [compdef] entries from all example .cir files."""
+def list_primitive_groups(install: MicroCapInstall) -> list[dict]:
+    """Analog/Digital Primitives groups from Standard.cmp (GUI menus)."""
+    from .primitives import load_primitives
+    prim = load_primitives(install)
+    return prim.groups() if prim.available() else []
+
+
+def scan_compdefs(install: MicroCapInstall, limit: int = 500,
+                  include_standard: bool = True) -> list[dict]:
+    """Collect unique [compdef] entries from example .cir files.
+
+    With *include_standard*, the GUI's own Standard.cmp database is
+    consulted first, so primitives with no DATA example (most of
+    SMPS, AtoD/DtoA, tri-state gates) are listed too; entries carry
+    ``source`` ("standard" or "example").
+    """
+    from .primitives import load_primitives
+    if include_standard:
+        prim = load_primitives(install)
+        if prim.available():
+            out = [{
+                "name": name,
+                "definition": info["definition"],
+                "shape": info["shape"],
+                "pin_cnt": info["pin_cnt"],
+                "group_path": list(info["group_path"]),
+                "source": "standard",
+            } for name, info in sorted(prim.by_name.items())]
+            return out[:limit]
     if not install.data_dir:
         return []
     seen: dict[str, dict] = {}
@@ -58,6 +85,7 @@ def scan_compdefs(install: MicroCapInstall, limit: int = 500) -> list[dict]:
                 "shape": m.group(3),
                 "pin_cnt": int(m.group(4)),
                 "example": str(p),
+                "source": "example",
             })
         if len(seen) >= limit:
             break

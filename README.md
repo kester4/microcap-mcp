@@ -28,6 +28,7 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_ac_cutoffs` | kU max, fн, fв, f0, полоса и фаза на частоте из `.ANO` |
 | `microcap_run_transient_peak_valley` / `microcap_run_ac_cutoffs` | Запуск анализа + Peak/Valley / АЧХ-границы одним вызовом |
 | `microcap_list_examples`, `microcap_list_libraries`, `microcap_component_catalog`, `microcap_search_models` | Просмотр поставки |
+| `microcap_primitive_groups`, `microcap_primitive_catalog`, `microcap_create_primitive_gallery` | Красные категории Analog/Digital Primitives из `Standard.cmp`/`standard.shp` (280 компонентов): каталог с пинами и галереи `.cir`+PNG по подменю для сверки с GUI |
 | `microcap_open_in_gui` | Открыть схему в GUI Micro-Cap |
 
 ## Установка

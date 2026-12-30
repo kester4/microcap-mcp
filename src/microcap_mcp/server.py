@@ -159,9 +159,105 @@ def microcap_list_libraries() -> dict:
 
 @mcp.tool()
 def microcap_component_catalog(limit: int = 500) -> dict:
-    """List schematic component types found in example .cir files (compdefs)."""
+    """List schematic component types (compdefs) from Standard.cmp.
+
+    When Standard.cmp is available it is the source (the GUI's own
+    database, 45k+ entries, sorted by name); otherwise example .cir
+    files in DATA are scanned.  Use microcap_primitive_catalog for
+    the red Analog/Digital Primitives menus specifically.
+    """
     inst = _install()
     return {"components": catalog.scan_compdefs(inst, limit)}
+
+
+@mcp.tool()
+def microcap_primitive_groups() -> dict:
+    """Analog/Digital Primitives menu groups with leaf counts.
+
+    Parsed from Standard.cmp, i.e. exactly the tree the GUI Browse
+    pane shows (Analog Primitives 271, Digital Primitives 88).
+    """
+    inst = _install()
+    return {"groups": catalog.list_primitive_groups(inst)}
+
+
+@mcp.tool()
+def microcap_primitive_catalog(category: str | None = None,
+                               top: str | None = None) -> dict:
+    """Red-category primitives: name, definition, shape, pins, groups.
+
+    Covers the categories marked in the GUI screenshots (Analog:
+    Passive/Active/Waveform/Function/Laplace/Z/Connectors/SMPS/
+    Special Purpose/N-Port/Switched Capacitor/Stability; Digital:
+    Standard/Tri-State gates, flip-flops, latches, pullups,
+    delay, PLA, pin delay, AtoD/DtoA, stimulus, filter macros).
+    Filter by *category* (e.g. "SMPS") or *top* ("Analog Primitives"
+    / "Digital Primitives").
+    """
+    from . import primitives as _prim
+    inst = _install()
+    prim = _prim.load_primitives(inst)
+    if not prim.available():
+        return {"ok": False, "error": "Standard.cmp not found in the Micro-Cap install"}
+    out = []
+    for cat, top_name, _subgroup, name in prim.red_names():
+        if category and cat != category:
+            continue
+        if top and top_name != top:
+            continue
+        info = prim.info(name) or {}
+        out.append({
+            "category": cat, "top": top_name, "name": name,
+            "definition": info.get("definition", ""),
+            "shape": info.get("shape", ""),
+            "memo": info.get("memo", ""),
+            "pins": [{"name": p, "x": x, "y": y} for p, x, y in info.get("pins", [])],
+            "label_offset": info.get("label_offset"),
+            "digital": prim.is_digital(name),
+        })
+    return {"components": out, "count": len(out)}
+
+
+@mcp.tool()
+def microcap_create_primitive_gallery(category: str | None = None,
+                                      top: str | None = None,
+                                      cols: int = 6,
+                                      render: bool = True,
+                                      scale: int = 2) -> dict:
+    """Build one .cir per red primitive category, components in a grid.
+
+    No wires — a visual reference for comparing a GUI screenshot
+    with ``microcap_render_schematic`` symbol by symbol.  With
+    *render* (default) each .cir is also rendered to a PNG in the
+    workdir.  Filter by *category* (e.g. "AtoD Converters") or
+    *top*; unfiltered builds all 23 red categories (~280 parts).
+    """
+    inst = _install()
+    if not inst.found:
+        return {"ok": False, "error": "Micro-Cap installation not found"}
+    try:
+        result = schematic.build_primitive_gallery(inst, category, top, cols)
+    except Exception as exc:  # noqa: BLE001 - report as tool error
+        return {"ok": False, "error": str(exc)}
+    files = []
+    for f in result["files"]:
+        dest = safe_output_path(f["filename"])
+        dest.write_text(f["text"], encoding="utf-8")
+        entry = {"category": f["category"], "path": str(dest),
+                 "components": [c["name"] for c in f["components"]],
+                 "warnings": f.get("warnings", [])}
+        if render:
+            from . import render as _render
+            try:
+                data, info = _render.render_schematic(f["text"], scale=scale)
+                png = safe_output_path(f["filename"].replace(".cir", ".png"))
+                png.write_bytes(data)
+                entry["render_path"] = str(png)
+                entry["render"] = info
+            except Exception as exc:  # noqa: BLE001 - keep the .cir, report the render
+                entry["render_error"] = str(exc)
+        files.append(entry)
+    return {"ok": True, "files": files}
 
 
 @mcp.tool()
@@ -416,30 +512,22 @@ def microcap_create_schematic_free(
 def microcap_component_pins(name: str, px: list[int], rot: int = 0) -> dict:
     """Absolute pixel positions of a component's pins at Px/Rot.
 
-    Derived from the [compdef] Pin offsets of a matching example
-    .cir (scale 8 px/unit, Rot transforms the offset).  Use the
-    result to place [Wire] endpoints when building a schematic.
+    Derived from the [compdef] Pin offsets in Standard.cmp (the
+    GUI's database), falling back to built-ins and DATA examples
+    (scale 8 px/unit, Rot transforms the offset).  Use the result
+    to place [Wire] endpoints when building a schematic.
     Two-terminal parts are horizontal at rot 0/2 (far pin ±48 px in
     x) and vertical at rot 1/3 (far pin +48/-48 px in y); pass rot
     explicitly — the default rot 0 never gives vertical pins.
     """
     inst = _install()
-    if not inst.found or not inst.data_dir:
+    if not inst.found:
         return {"ok": False, "error": "Micro-Cap installation not found"}
-    builtin = schematic.builtin_pin_positions(name, (px[0], px[1]), rot)
-    if builtin:
-        return {"ok": True, "name": name, "px": px, "rot": rot,
-                "template": "builtin", "pins": {k: list(v) for k, v in builtin.items()},
-                **_pin_polarity(builtin)}
-    template = schematic.find_template_with_pins(inst, name)
-    if template is None:
-        return {"ok": False, "error": f"no example .cir with Pin entries for {name}"}
-    text = template.read_text(errors="ignore")
-    pins = schematic.pin_positions(text, name, (px[0], px[1]), rot)
+    pins = schematic.lookup_pin_positions(inst, name, (px[0], px[1]), rot)
     if not pins:
-        return {"ok": False, "error": f"compdef {name} has no Pin entries in {template}"}
+        return {"ok": False, "error": f"no Pin entries for {name} in Standard.cmp or DATA"}
     return {"ok": True, "name": name, "px": px, "rot": rot,
-            "template": str(template), "pins": {k: list(v) for k, v in pins.items()},
+            "pins": {k: list(v) for k, v in pins.items()},
             **_pin_polarity(pins)}
 
 
