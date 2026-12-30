@@ -692,9 +692,11 @@ def microcap_run_transient_plot(
     For .ckt files the .TRAN/.PRINT directives are rewritten (as in
     microcap_run_transient) and the resulting .TNO table is drawn
     with microcap_render_waveform — plain, or with Peak/Valley
-    markers and/or a Left/Right cursor pair.  For .cir files the run
-    returns the batch plot image only (no waveform table), so
-    "plot_error" explains why no PNG was rendered.
+    markers and/or a Left/Right cursor pair.  For .cir files the
+    batch run writes no waveform table, so the batch ``/IA`` plot
+    image is returned as ``plot`` (source "batch"); it has no left
+    legend / Left-Right cursor readouts, unlike a GUI Scope
+    screenshot or a .ckt render.
     """
     if printstep is None and Path(path).suffix.lower() == ".ckt":
         printstep = _default_printstep(path, tstop, npts)
@@ -712,7 +714,18 @@ def microcap_run_transient_plot(
         return run
     table, err = _load_waveform_table(out_file)
     if err:
-        run["plot_error"] = err
+        # .cir batch runs have no waveform table (operating point
+        # only); fall back to the batch /IA plot image so the caller
+        # still gets a usable graph instead of a bare error.
+        image = run.get("image")
+        if image and Path(image).is_file():
+            run["plot"] = {"path": image, "source": "batch",
+                           "note": ("batch /IA plot image; no waveform "
+                                    "table for .cir runs, so no left "
+                                    "legend / cursor readouts")}
+            run["plot_error"] = err
+        else:
+            run["plot_error"] = err
         return run
     try:
         data, info = waveform.render_waveform(

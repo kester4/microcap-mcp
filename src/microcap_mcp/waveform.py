@@ -698,10 +698,14 @@ def render_waveform(table: dict, *, title: str | None = None,
             for si, s in enumerate(gs):
                 ly = y0 + si * lane_h + round(lane_h * 0.66)
                 _legend_entry(draw, round(8 * dscale), ly, s, _letter(s), font)
-                if si == 0:
-                    draw.text((round(84 * dscale), ly - round(18 * dscale)),
+                if si == 0 and cursor_info:
+                    # Headers sit over the Left/Right value columns
+                    # (x=100/128 at GUI width), as in the GUI Scope
+                    # window; without cursors there are no values,
+                    # so no orphan headers either.
+                    draw.text((round(100 * dscale), ly - round(18 * dscale)),
                               "Left", font=font, fill=_AXIS, anchor="ma")
-                    draw.text((round(120 * dscale), ly - round(18 * dscale)),
+                    draw.text((round(128 * dscale), ly - round(18 * dscale)),
                               "Right", font=font, fill=_AXIS, anchor="ma")
                 if cursor_info:
                     for off, val in ((100, cursor_info["columns"][si]["left"]),

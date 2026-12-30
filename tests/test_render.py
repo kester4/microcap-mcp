@@ -329,6 +329,43 @@ Px=200,200
     assert img.getpixel((img.width // 2, img.height // 2)) != (0, 0, 255)
 
 
+def test_large_clock_triangle_is_outline():
+    # Jnpc (JKFF) clock symbol: PolyClosed triangle 8 wide x 16
+    # tall.  GUI screenshots show it hollow, unlike small filled
+    # arrowheads; the centroid must stay white.
+    from io import BytesIO
+
+    from PIL import Image
+
+    def _cir(shape_lines: str) -> str:
+        return f"""[Main]
+Version=12.00
+
+[shapedef]
+Name=Dot
+{shape_lines}
+
+[compdef]
+Name=Dot
+Shape=Dot
+PinCnt=0
+
+[Circuit]
+
+[Comp]
+Name=Dot
+Px=200,200
+
+[Schematic]
+"""
+
+    clock = _cir("PolyClosed=3\nPolyLine=8,16\nPolyLine=16,24\nPolyLine=8,32")
+    data, info = render_schematic(clock, scale=2)
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    assert img.getpixel((img.width // 2, img.height // 2)) != (0, 0, 255)
+
+
 def test_small_ellipse_is_filled_big_ellipse_is_outline():
     # GUI: Bubble2 (8x8 units) renders as a solid dot; a 24x24
     # source circle stays hollow.  Single-comp renders put the

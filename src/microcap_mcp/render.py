@@ -702,12 +702,18 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.line([b, (tip[0] - perp[0], tip[1] - perp[1])], fill=color, width=lw)
         elif op[0] == "poly":
             pts = [S(p) for p in op[1]]
-            # GUI fills closed triangles (emitter arrows, source
-            # arrowheads, Arrow2): they render solid.  Larger
-            # closed polygons (Input/Output ports, Arrow3) stay
-            # outline-only.  PolyClosed=4 with a duplicate point
-            # is a triangle in disguise.
-            if op[2] and len(pts) > 2 and len(set(op[1])) <= 3:
+            # GUI fills only small closed triangles (<=8 units in
+            # both dimensions: emitter arrows, source arrowheads,
+            # Arrow2).  Larger triangles stay outline-only — the
+            # clock symbol on flip-flops (Jnpc: 8x16) is hollow in
+            # GUI screenshots.  Larger closed polygons (Input/Output
+            # ports, Arrow3) stay outline-only too.  PolyClosed=4
+            # with a duplicate point is a triangle in disguise.
+            xs = [p[0] for p in op[1]]
+            ys = [p[1] for p in op[1]]
+            small_tri = (op[2] and len(pts) > 2 and len(set(op[1])) <= 3
+                         and max(xs) - min(xs) <= 8 and max(ys) - min(ys) <= 8)
+            if small_tri:
                 draw.polygon(pts, fill=color, outline=color, width=lw)
             elif op[2] and len(pts) > 2:
                 draw.polygon(pts, outline=color, width=lw)
