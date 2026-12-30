@@ -415,7 +415,7 @@ def render_schematic(text: str, *, scale: int = 2,
     # schematic.parse_compdef_pins); a fourth/fifth numeric token is
     # the pin-text offset (in shape units, relative to the pin) used
     # when the component has Style=ShowPinText.
-    compdef_meta: dict[str, tuple[str, list[tuple[str, int, int, tuple[int, int] | None]]]] = {}
+    compdef_meta: dict[str, tuple[str, list[tuple[str, int, int, tuple[int, int] | None, str]]]] = {}
     for name, lines in split_sections(text):
         if name == "compdef":
             kv = _kv(lines)
@@ -425,11 +425,12 @@ def render_schematic(text: str, *, scale: int = 2,
                 for line in lines:
                     m = re.match(r'Pin="([^"]+)"\s*,\s*(.*)$', line.strip())
                     if m:
-                        nums = [t for t in (s.strip() for s in m.group(2).split(","))
-                                if re.fullmatch(r"-?\d+", t)]
+                        toks = [s.strip() for s in m.group(2).split(",")]
+                        nums = [t for t in toks if re.fullmatch(r"-?\d+", t)]
+                        flag = next((t for t in toks if not re.fullmatch(r"-?\d+", t)), "")
                         if len(nums) >= 2:
                             label = (int(nums[2]), int(nums[3])) if len(nums) >= 4 else None
-                            pins.append((m.group(1), int(nums[0]), int(nums[1]), label))
+                            pins.append((m.group(1), int(nums[0]), int(nums[1]), label, flag))
                 compdef_meta[kv["Name"]] = (kv.get("Definition", ""), pins)
     # [Node Offsets]: node,page,GridX,GridY,OffsetX,OffsetY — a node
     # number the user dragged away from its pin.
@@ -486,7 +487,7 @@ def render_schematic(text: str, *, scale: int = 2,
         if comp.get("style") == "ShowPinText":
             meta = compdef_meta.get(comp.get("name") or "")
             if meta:
-                for pin_name, x, y, label in meta[1]:
+                for pin_name, x, y, label, _flag in meta[1]:
                     if label is not None:
                         lx, ly = _xform((x * 8 + label[0], y * 8 + label[1]), rot)
                         pin_texts.append((pin_name, (px[0] + lx, px[1] + ly - 4)))
@@ -502,9 +503,10 @@ def render_schematic(text: str, *, scale: int = 2,
             warnings.append(f"bad label {lab!r}")
 
     # Pin positions in component file order.  The GUI puts a node
-    # number at the first pin of the net in file order, but prefers
-    # an analog (non-digital) component's pin when the net has one
-    # (lab_3/circuit2: box 1 sits on the resistor, not the DClock).
+    # number at the first pin of each pin domain (analog/digital)
+    # in file order, skipping connector pins
+    # (circuit_rotations_connectors: box 3 sits on the diode, not
+    # the Short diagonal pin).
     from .schematic import pin_position as _pin_position
     def _is_digital_def(defn: str) -> bool:
         # Tri-state gates in Standard.cmp carry Definition=AND3 etc.
@@ -519,6 +521,11 @@ def render_schematic(text: str, *, scale: int = 2,
                                              "INV", "BUF"}
     ordered_pins: list[tuple[int, int]] = []
     ordered_digital: list[bool] = []
+    ordered_names: list[str] = []
+    ordered_flags: list[str] = []
+    ordered_connector: list[bool] = []
+    ordered_macro: list[bool] = []
+    ordered_analog: list[bool] = []
     macro_pin_positions: set[tuple[int, int]] = set()
     for comp in circuit["components"]:
         try:
@@ -528,15 +535,33 @@ def render_schematic(text: str, *, scale: int = 2,
             continue
         meta = compdef_meta.get(comp.get("name") or "")
         if meta and meta[1]:
-            for _pin_name, x, y, _label in meta[1]:
+            for pin_name, x, y, _label, flag in meta[1]:
                 pos = _pin_position(px, rot, (x, y))
                 ordered_pins.append(pos)
                 ordered_digital.append(_is_digital_def(meta[0]))
+                ordered_names.append(pin_name)
+                ordered_flags.append(flag)
+                ordered_connector.append(meta[0] in {"Tie", "Jumper", "Short"})
+                ordered_macro.append(meta[0] == "Macro")
+                # Pin domain: flag 'a' = analog pin, 'd'/'i'/'o'/'r'
+                # = digital; no flag falls back to the definition,
+                # except converters: ADC "In" is analog, DAC "Out"
+                # is analog.
+                ordered_analog.append(
+                    flag == "a"
+                    or (flag == "" and not _is_digital_def(meta[0]))
+                    or (meta[0] == "ADC" and pin_name == "In")
+                    or (meta[0] == "DAC" and pin_name == "Out"))
                 if meta[0] == "Macro":
                     macro_pin_positions.add(pos)
         else:
             ordered_pins.append((px[0], px[1]))  # pseudo-pin (Ground, ...)
             ordered_digital.append(False)
+            ordered_names.append("")
+            ordered_flags.append("")
+            ordered_connector.append(False)
+            ordered_macro.append(False)
+            ordered_analog.append(True)
 
     # [Circuit] Show Nodes=False hides node numbers in the GUI.
     circuit_show_nodes = True
@@ -556,17 +581,44 @@ def render_schematic(text: str, *, scale: int = 2,
                         or net.get("ground"):
                     continue  # GUI shows no node circle for ground (0)
                 pin_set = {tuple(p["xy"]) for p in net["pins"]}
-                pos = next((p for p, dig in zip(ordered_pins, ordered_digital)
-                            if p in pin_set and not dig),
-                           next((p for p in ordered_pins if p in pin_set),
-                                tuple(net["pins"][0]["xy"])))
-                if pos in seen_pos:
-                    continue
-                seen_pos.add(pos)
-                offset = node_offsets.get((net["predicted_node"], pos[0], pos[1]))
-                if offset:
-                    pos = (pos[0] + offset[0], pos[1] + offset[1])
-                node_markers.append((str(net["predicted_node"]), pos))
+                idxs = [i for i, p in enumerate(ordered_pins) if p in pin_set]
+                # The GUI puts one marker per pin domain on the
+                # first pin of that domain in file order, skipping
+                # connector pins (circuit_rotations_connectors:
+                # box 3 sits on the diode, not the Short pin).
+                # A digital pin on a mixed net gets a conversion
+                # suffix (circuit_pla_pindelay_add2: 3$DTOA on the
+                # PLAND output, 6$ATOD on the Buffer input).
+                non_conn = [i for i in idxs if not ordered_connector[i]] or idxs
+                first_analog = next((i for i in non_conn if ordered_analog[i]),
+                                    None)
+                first_digital = next((i for i in non_conn
+                                      if not ordered_analog[i]), None)
+                if first_analog is None and first_digital is None:
+                    markers_here = [(str(net["predicted_node"]),
+                                     tuple(net["pins"][0]["xy"]))]
+                else:
+                    markers_here = []
+                    if first_analog is not None:
+                        markers_here.append((str(net["predicted_node"]),
+                                             ordered_pins[first_analog]))
+                    if first_digital is not None:
+                        label = str(net["predicted_node"])
+                        if first_analog is not None:
+                            is_out = ordered_flags[first_digital] == "o" \
+                                or ordered_names[first_digital].startswith(
+                                    ("Out", "O", "Q"))
+                            label = f"{label}${'DTOA' if is_out else 'ATOD'}"
+                        markers_here.append((label, ordered_pins[first_digital]))
+                for label, pos in markers_here:
+                    if pos in seen_pos:
+                        continue
+                    seen_pos.add(pos)
+                    offset = node_offsets.get((net["predicted_node"],
+                                               pos[0], pos[1]))
+                    if offset:
+                        pos = (pos[0] + offset[0], pos[1] + offset[1])
+                    node_markers.append((label, pos))
             # Unconnected pins get their own node number in the GUI
             # (e.g. every floating flip-flop power pin), placed at
             # the pin itself.
@@ -685,14 +737,18 @@ def render_schematic(text: str, *, scale: int = 2,
     for number, (x, y) in node_markers:
         cx, cy = S((x, y))
         rx, ry = 6.4 * scale, 6.95 * scale
+        try:
+            bbox = draw.textbbox((0, 0), number, font=node_font)
+            rx = max(rx, (bbox[2] - bbox[0]) / 2 + 2 * scale)
+        except Exception:  # noqa: BLE001 - keep default box
+            bbox = None
         draw.rounded_rectangle([cx - rx, cy - ry, cx + rx, cy + ry],
                                radius=int(min(rx, ry) * 0.45), fill="white",
                                outline=node_color, width=max(1, scale))
-        try:
-            bbox = draw.textbbox((0, 0), number, font=node_font)
+        if bbox is not None:
             draw.text((cx - (bbox[2] - bbox[0]) / 2, cy - (bbox[3] - bbox[1]) / 2 - bbox[1]),
                       number, fill=node_color, font=node_font)
-        except Exception:  # noqa: BLE001 - fallback placement
+        else:
             draw.text((cx - 3 * scale, cy - 5 * scale), number,
                       fill=node_color, font=node_font)
     # Pin names inside flip-flop boxes: Pin Connection Height=-10.
@@ -725,4 +781,5 @@ def render_schematic(text: str, *, scale: int = 2,
         "wires": len(circuit["wires"]),
         "size": [img.size[0], img.size[1]],
         "warnings": warnings,
+        "node_markers": node_markers,
     }

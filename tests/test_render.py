@@ -153,6 +153,64 @@ Name=Ground""")
     assert red > 20  # pin names J / Q in red (pin-connection colour)
 
 
+def test_mixed_digital_analog_net_gets_conversion_suffix():
+    # Digital output -> analog input: GUI labels the digital pin
+    # "1$DTOA" (circuit_pla_pindelay_add2).
+    cir = """[Main]
+Version=12.00
+
+[shapedef]
+Name=PLAND33
+Line=0,0,72,0
+
+[shapedef]
+Name=Add2
+Line=0,0,64,0
+
+[compdef]
+Name=PLAND33
+Shape=PLAND33
+Definition=PLAND
+PinCnt=2
+Pin="In0",0,0
+Pin="Out0",9,0
+
+[compdef]
+Name=Add2
+Shape=Add2
+Definition=Macro
+PinCnt=2
+Pin="in1",a,0,0
+Pin="out",a,8,0
+
+[Circuit]
+
+[Comp]
+Name=PLAND33
+Px=200,200
+
+[Attr]
+ON=0,0,PART
+V=U1
+
+[Comp]
+Name=Add2
+Px=400,200
+
+[Attr]
+ON=0,0,PART
+V=A1
+
+[Wire]
+Pxs=272,200,400,200
+"""
+    _data, info = render_schematic(cir)
+    assert info["warnings"] == []
+    assert ("2$DTOA", (272, 200)) in info["node_markers"]
+    # The analog pin gets a plain marker for the same net.
+    assert ("2", (400, 200)) in info["node_markers"]
+
+
 def test_show_nodes_false_hides_node_numbers():
     # [Circuit] Show Nodes=False: GUI shows no node-number boxes.
     from io import BytesIO

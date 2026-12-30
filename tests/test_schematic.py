@@ -496,6 +496,73 @@ V=U2
          "connector": False, "predicted_node": 1}]
 
 
+def test_compute_nets_jumper_merges_pins_short_keeps_separate():
+    # GUI (circuit_rotations_connectors): V1 -> Jumper -> R1 is one
+    # node (1); a Short diagonal's two pins are separate nodes.
+    from microcap_mcp.cirfile import parse_cir
+    text = """[compdef]
+Name=Jumper
+Definition=Jumper
+PinCnt=2
+Pin="PinA",0,0
+Pin="PinB",6,0
+
+[compdef]
+Name=Short diagonal
+Definition=Short
+PinCnt=2
+Pin="PinA",0,0
+Pin="PinB",3,3
+
+[compdef]
+Name=Resistor
+PinCnt=2
+Pin="Plus",6,0
+Pin="Minus",0,0
+
+[Comp]
+Name=Jumper
+Px=100,100
+
+[Attr]
+ON=0,0,PART
+V=J1
+
+[Comp]
+Name=Resistor
+Px=196,100
+
+[Attr]
+ON=0,0,PART
+V=R1
+
+[Comp]
+Name=Short diagonal
+Px=300,100
+
+[Attr]
+ON=0,0,PART
+V=SD1
+
+[Wire]
+Pxs=148,100,244,100
+"""
+    nets = schematic.compute_nets(parse_cir(text))
+    by_node = {n["predicted_node"]: n for n in nets["nets"]}
+    # Jumper PinB + Resistor Plus are one net (node 1); Resistor
+    # Minus is node 2; Short diagonal pins stay unconnected/separate.
+    assert {p["pin"] for p in by_node[1]["pins"]} == {"PinA", "PinB", "Plus"}
+    unconn = {(p["name"], p["pin"]) for p in nets["unconnected_pins"]}
+    # Resistor Minus is unconnected but still consumes node 2.
+    assert ("Resistor", "Minus") in unconn
+    assert {p["pin"]: p["predicted_node"] for p in nets["unconnected_pins"]}["Minus"] == 2
+    # Short diagonal pins are connector-only groups: dropped, not
+    # joined into one net and given no node number.
+    assert not any(p["name"] == "Short diagonal"
+                   for n in nets["nets"] for p in n["pins"])
+    assert ("Short diagonal", "PinA") not in unconn
+
+
 def test_compute_nets_predicted_node_numbers():
     from microcap_mcp.cirfile import parse_cir
     text = """[compdef]

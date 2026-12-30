@@ -1281,11 +1281,21 @@ def compute_nets(parsed: dict) -> dict:
         if not entries:
             entries = [("origin", 0, 0)]
         is_connector = definition_by_name.get(comp.get("name") or "", "") in CONNECTOR_DEFS
+        comp_positions: list[tuple[int, int]] = []
         for pin_name, x, y in entries:
             pos = pin_position(px, rot, (x, y))
+            comp_positions.append(pos)
             pin_by_coord.setdefault(pos, []).append(
                 {"part": part, "name": comp.get("name"), "pin": pin_name,
                  "xy": list(pos), "connector": is_connector})
+        # A Jumper is a piece of wire: its two pins are one net even
+        # though no wire joins them (GUI: V1 -> Jumper -> R1 is node
+        # 1).  Short diagonal pins stay separate nets (GUI shows a
+        # new number at the far pin), and Tie has a single pin.
+        if definition_by_name.get(comp.get("name") or "", "") == "Jumper" \
+                and len(comp_positions) > 1:
+            for pos in comp_positions[1:]:
+                union(comp_positions[0], pos)
 
     wire_endpoints: set[tuple[int, int]] = set()
     for wire in parsed.get("wires", []):
