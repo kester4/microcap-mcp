@@ -772,8 +772,8 @@ def microcap_run_analysis(
 
     analyses: transient, ac, dc, hd, id, stability, wc.
     defs: [{"name": "IND", "value": "1"}] for .DEFINE substitution.
-    nof: accepted for compatibility but ignored by Micro-Cap —
-    numeric output is always named after the circuit stem.
+    nof: numeric output base name; Micro-Cap ignores /NOF, so the
+    generated file is renamed to <nof>.<ext> after a successful run.
     wc requires wc_output (an expression, e.g. "v(OUT)").
     Returns the batch log summary and parsed numeric output.
     """
@@ -1015,12 +1015,39 @@ def microcap_run_operating_point(
         return {"ok": False, "error": "no voltage source found in .ckt"}
     current = source_dc_value(text, var)
     if current is None:
+        # Distinguish a non-DC source (SIN/PULSE/...) from a missing
+        # one: the fix is to pass var=<supply source>, not to edit it.
+        line = next((l for l in text.splitlines()
+                     if l.strip().split()[:1] == [var]), "")
+        kind = line.split()[3] if len(line.split()) > 3 else "?"
         return {"ok": False,
-                "error": f"source {var} has no DC value to hold constant"}
-    return _run_spice_analysis(
-        path, "dc",
+                "error": (f"source {var} has no DC value to hold constant "
+                          f"(line: {line.strip() or 'not found'}); "
+                          f"pass var=<DC supply source> - SIN/PULSE sources "
+                          f"have no DC value")}
+    # A plain DC LIST run writes no operating-point block for
+    # transistor circuits (empty .DNO); the ".OP" directive makes
+    # Micro-Cap emit "DC Operating Point Voltages" + device tables
+    # (verified: BASE 0.521 / COL 6.905 for the lab-1 CE stage).
+    # No .PRINT either: a single-point LIST writes an empty
+    # waveform table, so print_expressions would throw away the
+    # values this tool exists to return.
+    op_text = text
+    if not any(l.strip().upper() == ".OP" for l in op_text.splitlines()):
+        op_text = op_text.replace(".END", ".OP\n.END", 1) \
+            if ".END" in op_text.upper() else op_text + "\n.OP\n.END\n"
+    op_path = p.with_name(f"{p.stem}_op.ckt")
+    op_path.write_text(op_text, encoding="ascii", newline="")
+    result = _run_spice_analysis(
+        str(op_path), "dc",
         {"sweep": "LIST", "var": var, "values": [current], "temp": 27},
-        print_expressions, "DC")
+        None, "DC")
+    if print_expressions:
+        result["warning"] = ("print_expressions ignored: this tool runs "
+                             "with .OP and no .PRINT so the operating-point "
+                             "block is emitted; use microcap_run_dc with "
+                             "sweep=LIST for printed expressions")
+    return result
 
 
 @mcp.tool()

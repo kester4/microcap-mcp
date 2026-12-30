@@ -3,7 +3,8 @@
 Expected positions are taken from wire endpoints in hand-built lab
 schematics (NPN, Opamp, JKFF, Nand2, Stim1, Pullup, DClock).
 """
-from microcap_mcp.schematic import parse_compdef_pins, pin_position, pin_positions
+from microcap_mcp.schematic import (parse_compdef_pins, pin_position,
+                                    pin_positions, _wire_warnings)
 
 TEMPLATE = """[compdef]
 Name=NPN
@@ -53,6 +54,12 @@ Pin="Digital",0,5,5,0
 Name=DClock
 PinCnt=1
 Pin="Out",d,9,0
+
+[compdef]
+Name=Resistor
+PinCnt=2
+Pin="Pin1",0,0,0,0
+Pin="Pin2",6,0,0,0
 
 [Circuit]
 """
@@ -114,3 +121,17 @@ def test_rot_transform_table():
                 4: (148, 200), 5: (100, 152), 6: (52, 200), 7: (100, 248)}
     for rot, pos in expected.items():
         assert pin_position((100, 200), rot, (6, 0)) == pos
+
+
+def test_wire_warnings_short_and_interior_pin():
+    comps = [{"name": "Resistor", "part": "R1", "px": (100, 200), "rot": 0},
+             {"name": "Resistor", "part": "R2", "px": (100, 300), "rot": 0}]
+    # R1 pins: (100,200) and (148,200); wire joining both shorts R1.
+    w = _wire_warnings(comps, [((100, 200), (148, 200))], TEMPLATE)
+    assert any("short circuit" in s and "R1" in s for s in w)
+    # Pin of R2 in the interior of a horizontal wire.
+    w = _wire_warnings(comps, [((100, 300), (200, 300))], TEMPLATE)
+    assert any("interior" in s for s in w)
+    # Endpoint on no pin.
+    w = _wire_warnings(comps, [((100, 200), (110, 200))], TEMPLATE)
+    assert any("not on any component pin" in s for s in w)

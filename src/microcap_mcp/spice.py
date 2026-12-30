@@ -9,6 +9,7 @@ unlike some SPICE flavours).
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -102,11 +103,14 @@ _SOURCE_PARAM_ALIASES = {
 _SOURCE_PARAMS = {
     "DC": {"dc", "value", "ac"},
     "AC": {"ac", "value"},
-    "SIN": {"voff", "va", "value", "freq", "delay", "phase", "damp", "ac"},
-    "PULSE": {"v1", "v2", "td", "tr", "tf", "pw", "per", "ac"},
-    "PWL": {"points", "pwl", "ac"},
-    "EXP": {"v1", "v2", "td1", "tc1", "td2", "tc2", "ac"},
-    "SFFM": {"voff", "va", "fc", "mdi", "fm", "ac"},
+    # Only DC/AC sources take a trailing "AC ..." component: batch
+    # rejects "SIN(...) AC ..." with "Extra text 'AC' found."  For AC
+    # analysis use source_type DC with params {"dc": 0, "ac": ...}.
+    "SIN": {"voff", "va", "value", "freq", "delay", "phase", "damp"},
+    "PULSE": {"v1", "v2", "td", "tr", "tf", "pw", "per"},
+    "PWL": {"points", "pwl"},
+    "EXP": {"v1", "v2", "td1", "tc1", "td2", "tc2"},
+    "SFFM": {"voff", "va", "fc", "mdi", "fm"},
 }
 
 
@@ -144,15 +148,11 @@ def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, pa
         if any(k in params for k in ("delay", "phase", "damp")):
             extra = (f" {params.get('delay', 0)} {params.get('phase', 0)} "
                      f"{params.get('damp', 0)}")
-        line = (
+        return (
             f"{part} {' '.join(nodes)} SIN({params.get('voff', 0)} "
             f"{params.get('va', params.get('value', 1))} {params.get('freq', 1000)}"
             f"{extra})"
         )
-        # AC analyses need an AC component, otherwise V(OUT) is 0.
-        if params.get("ac") is not None:
-            line += f" AC {params['ac']}"
-        return line
     if st == "PULSE":
         return (
             f"{part} {' '.join(nodes)} PULSE({params.get('v1', 0)} {params.get('v2', 1)} "
@@ -185,6 +185,16 @@ def _norm_freq(value) -> str:
     return f"{m.group(1)}Meg" if m else s
 
 
+def _parse_eng(value) -> float | None:
+    """Numeric value of an engineering string like '1', '100k', '20Meg'."""
+    m = re.match(r"^\s*([+-]?[\d.]+)\s*(k|Meg|M|m|u|n|p)?\s*$", str(value))
+    if not m:
+        return None
+    mult = {"k": 1e3, "Meg": 1e6, "M": 1e6, "m": 1e-3, "u": 1e-6,
+            "n": 1e-9, "p": 1e-12}.get(m.group(2), 1.0)
+    return float(m.group(1)) * mult
+
+
 def _fmt_num(x) -> str:
     if isinstance(x, float) and x.is_integer():
         return str(int(x))
@@ -210,9 +220,15 @@ def analysis_to_directives(analysis: dict) -> list[str]:
         out.append(line)
     elif kind == "ac":
         sweep = (analysis.get("sweep") or "LIN").upper()
-        if sweep == "LOG":  # Micro-Cap only accepts DEC/OCT/LIN
+        npts = analysis.get("npts", 101)
+        if sweep == "LOG":  # Micro-Cap only accepts DEC/OCT/LIN; DEC
+            # counts points per decade, so convert a total-point
+            # request to per-decade (1..20Meg, 1001 pts -> 138/decade).
             sweep = "DEC"
-        out.append(f".AC {sweep} {analysis.get('npts', 101)} "
+            lo, hi = _parse_eng(analysis.get("fmin", 1)), _parse_eng(analysis.get("fmax", "100k"))
+            if lo and hi and hi > lo:
+                npts = max(2, math.ceil(npts / math.log10(hi / lo)))
+        out.append(f".AC {sweep} {npts} "
                    f"{_norm_freq(analysis.get('fmin', 1))} {_norm_freq(analysis.get('fmax', '100k'))}")
     elif kind == "dc":
         sweep = (analysis.get("sweep") or "LIN").upper()
@@ -333,11 +349,18 @@ def validate_print_expressions(text: str, expressions: list[str] | None) -> list
     parts = _spice_parts(text)
     problems: list[str] = []
     for expr in expressions:
-        for m in re.finditer(r"\bI\(\s*([A-Za-z][A-Za-z0-9_]*)", expr):
-            if m.group(1) not in parts:
+        for m in re.finditer(r"\bI\(\s*([A-Za-z][A-Za-z0-9_]*)\s*(,)?", expr):
+            name = m.group(1)
+            if name not in parts:
                 problems.append(
-                    f"{expr!r}: I({m.group(1)}) names a part that is not in "
+                    f"{expr!r}: I({name}) names a part that is not in "
                     f"the circuit (parts: {', '.join(sorted(parts))})")
+            elif name[0].upper() in "QJ" and not m.group(2):
+                # Bare I(Q1) is illegal in Micro-Cap; a terminal is
+                # required, e.g. I(Q1,C) / I(Q1,B) / I(Q1,E).
+                problems.append(
+                    f"{expr!r}: I({name}) needs a terminal, e.g. "
+                    f"I({name},C) (bare I(<transistor>) is illegal)")
     return problems
 
 
@@ -371,5 +394,13 @@ def parse_spice_text(text: str) -> dict:
             continue
         parts = line.split()
         if parts and parts[0] and parts[0][0].upper() in DEVICE_LETTERS:
-            components.append({"line": line, "part": parts[0], "nodes": parts[1:-1] if len(parts) > 2 else parts[1:]})
+            if parts[0][0].upper() in "VI" and len(parts) >= 3:
+                # Sources: first two tokens are nodes, the rest is the
+                # value/model (SIN(...), DC 15, AC 1 0, ...) - never nodes.
+                components.append({"line": line, "part": parts[0],
+                                   "nodes": parts[1:3],
+                                   "value": " ".join(parts[3:])})
+            else:
+                components.append({"line": line, "part": parts[0],
+                                   "nodes": parts[1:-1] if len(parts) > 2 else parts[1:]})
     return {"components": components, "directives": directives, "models": models}

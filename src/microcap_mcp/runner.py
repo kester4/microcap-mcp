@@ -216,7 +216,14 @@ def run_batch(
         "images": images,
         "image": first_image,
     }
-    if nof:
-        result["warning"] = (f"nof={nof!r} ignored by Micro-Cap: numeric "
-                             "output is always named after the circuit stem")
+    if nof and ok:
+        # Micro-Cap ignores /NOF (numeric output is named after the
+        # circuit stem), so rename the generated file ourselves -
+        # callers can then use nof for non-overwriting runs.
+        for entry in outputs.values():
+            f = entry.get("file")
+            if f and Path(f).stem.lower() != nof.lower():
+                dest = Path(f).with_name(f"{nof}{Path(f).suffix}")
+                Path(f).replace(dest)
+                entry["file"] = str(dest)
     return result

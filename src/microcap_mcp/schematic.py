@@ -1003,6 +1003,48 @@ def _grid_text_block(annotation: dict) -> str:
             f'Color={annotation.get("color", "#008000")}\n\n')
 
 
+def _wire_warnings(components, wires, src: str) -> list[str]:
+    """Catch silent shorts: a wire joining both pins of a 2-pin part,
+    a pin lying in the interior of a wire (unreliable connection),
+    or a wire endpoint landing on no pin at all."""
+    pins_by_part: dict[str, dict[str, tuple[int, int]]] = {}
+    all_pins: dict[tuple[int, int], str] = {}
+    for item in components:
+        try:
+            pins = pin_positions(src, item["name"], tuple(item["px"]),
+                                 item.get("rot", 0))
+        except Exception:
+            continue
+        if not pins:
+            continue
+        pins_by_part[item.get("part", item["name"])] = pins
+        for pin, pos in pins.items():
+            all_pins[pos] = f"{item.get('part', item['name'])}.{pin}"
+    out: list[str] = []
+    for a, b in wires or []:
+        a, b = tuple(a), tuple(b)
+        for part, pins in pins_by_part.items():
+            if len(pins) == 2 and {a, b} == set(pins.values()):
+                out.append(
+                    f"wire {a}-{b} joins both pins of two-terminal part "
+                    f"{part} (short circuit) - check pin positions")
+        for end in (a, b):
+            if end not in all_pins:
+                out.append(f"wire endpoint {end} is not on any component pin")
+        # pin in the interior of this segment (not at an endpoint)
+        for pos, label in all_pins.items():
+            if pos in (a, b):
+                continue
+            if (a[0] == b[0] and pos[0] == a[0]
+                    and min(a[1], b[1]) < pos[1] < max(a[1], b[1])) or \
+               (a[1] == b[1] and pos[1] == a[1]
+                    and min(a[0], b[0]) < pos[0] < max(a[0], b[0])):
+                out.append(
+                    f"pin {label} at {pos} lies in the interior of wire "
+                    f"{a}-{b}; split the wire at that point")
+    return out
+
+
 def build_schematic_free(
     install: MicroCapInstall,
     title: str,
@@ -1042,6 +1084,7 @@ def build_schematic_free(
     if template is None:
         raise RuntimeError("no V12 .cir template found in the Micro-Cap DATA folder")
     src = _inject_missing_defs(template.read_text(errors="ignore"), needed, install)
+    warnings.extend(_wire_warnings(components, wires, src))
     present_defs = set(re.findall(r"\[compdef\]\nName=([^\n]+)", src))
     for name in dict.fromkeys(needed):
         if name not in present_defs:

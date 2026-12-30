@@ -1,4 +1,15 @@
-from microcap_mcp.spice import Component, analysis_to_directives, build_spice_text
+from microcap_mcp.spice import (Component, analysis_to_directives,
+                                build_spice_text, parse_spice_text)
+
+
+def test_parse_spice_source_nodes():
+    parsed = parse_spice_text(
+        "V1 IN 0 SIN(0 5m 600 0 0 0)\nV2 VCC 0 DC 15\nR1 VCC COL 900k\n")
+    by_part = {c["part"]: c for c in parsed["components"]}
+    assert by_part["V1"]["nodes"] == ["IN", "0"]
+    assert by_part["V1"]["value"] == "SIN(0 5m 600 0 0 0)"
+    assert by_part["V2"]["nodes"] == ["VCC", "0"]
+    assert by_part["R1"]["nodes"] == ["VCC", "COL"]
 
 
 def test_rc_lowpass_text():
@@ -36,12 +47,19 @@ def test_pulse_source():
 
 
 def test_sin_source_ac_and_ac_sweep_normalization():
-    c = Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
-                  params={"voff": 0, "va": 1, "freq": 50, "ac": 1})
-    assert c.to_spice_line() == "V1 IN 0 SIN(0 1 50) AC 1"
+    # SIN sources take no trailing AC component (batch: "Extra text
+    # 'AC' found."); AC analysis needs a DC source with an ac param.
+    import pytest
+    with pytest.raises(ValueError):
+        Component("voltage_source", "V1", ["IN", "0"], source_type="SIN",
+                  params={"voff": 0, "va": 1, "freq": 50, "ac": 1}).to_spice_line()
+    assert Component("voltage_source", "V1", ["IN", "0"], source_type="DC",
+                     params={"dc": 0, "ac": "1 0"}).to_spice_line() == \
+        "V1 IN 0 DC 0 AC 1 0"
+    # LOG -> DEC, points per decade: 1001 total over 7.3 decades.
     assert analysis_to_directives(
         {"type": "ac", "sweep": "LOG", "npts": 1001, "fmin": 1, "fmax": "20M"}
-    ) == [".AC DEC 1001 1 20Meg"]
+    ) == [".AC DEC 138 1 20Meg"]
 
 
 def test_dc_list_empty_and_lin_single_point_rejected():
