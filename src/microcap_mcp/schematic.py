@@ -380,16 +380,18 @@ def _inject_missing_defs(src: str, needed: list[str], install: MicroCapInstall) 
             found = shape_from_anywhere(shape)
             if found:
                 shape_blocks[shape] = found
-    # follow Root= references of collected shapes
+    # follow all Root= references of collected shapes (a shape may
+    # reference several sub-shapes, e.g. NFV: TextN.Root + TextF.Root)
     queue = list(shape_blocks)
     while queue:
         block = shape_blocks[queue.pop()]
-        root = re.search(r'^Root="([^"]+)"', block, re.M)
-        if root and root.group(1) not in present_shape and root.group(1) not in shape_blocks:
-            found = shape_from_anywhere(root.group(1))
-            if found:
-                shape_blocks[root.group(1)] = found
-                queue.append(root.group(1))
+        for root in re.finditer(r'^Root="([^"]+)"', block, re.M):
+            sub = root.group(1)
+            if sub not in present_shape and sub not in shape_blocks:
+                found = shape_from_anywhere(sub)
+                if found:
+                    shape_blocks[sub] = found
+                    queue.append(sub)
     if not comp_blocks:
         return src
     insert = "".join(b.rstrip() + "\n\n" for b in
@@ -933,8 +935,11 @@ def _layout_bbox(components: list[dict],
     ys: list[int] = []
     for c in components:
         x, y = (int(v) for v in c["px"])
-        xs += [x - 48, x + 48]
-        ys += [y - 48, y + 48]
+        # "extent" (half width/height in px) when the caller knows the
+        # real pin/shape span; otherwise fall back to a nominal 48.
+        ex, ey = c.get("extent", (48, 48))
+        xs += [x - ex, x + ex]
+        ys += [y - ey, y + ey]
     for a, b in wires:
         xs += [a[0], b[0]]
         ys += [a[1], b[1]]
@@ -1136,7 +1141,8 @@ def build_schematic_free(
 def build_primitive_gallery(install: MicroCapInstall,
                             category: str | None = None,
                             top: str | None = None,
-                            cols: int = 6) -> dict:
+                            cols: int = 6,
+                            split_rows: bool = False) -> dict:
     """One .cir per leaf menu group of a (red) primitive category.
 
     No wires: the point is a visual reference — every component of
@@ -1146,7 +1152,10 @@ def build_primitive_gallery(install: MicroCapInstall,
     (``Standard.cmp``/``standard.shp``), so wide boxes (TL494,
     AtoD16) do not overlap neighbours.  When *category* is given
     only that category is built; otherwise all red categories
-    (optionally restricted to one *top* group).
+    (optionally restricted to one *top* group).  With
+    *split_rows*, each row of *cols* components becomes its own
+    file (``gallery_<slug>_r1.cir`` ...), so a GUI fit-view shows
+    the components large enough to compare text and colours.
     """
     prim = primitives.load_primitives(install)
     entries = prim.red_names()
@@ -1160,46 +1169,58 @@ def build_primitive_gallery(install: MicroCapInstall,
     for entry in entries:
         by_group.setdefault((entry[0], entry[2]), []).append(entry)
     files: list[dict] = []
-    for (cat, subgroup), items in by_group.items():
-        # Per-component extents from pin coordinates; the row height
-        # and column width are the maxima of that row/column only,
-        # so one tall part (TL494) does not stretch the whole grid.
-        extents: list[tuple[int, int]] = []
-        for _cat, _top, _sub, name in items:
-            pins = prim.pins(name)
-            pin_x = max((abs(x) for _p, x, _y in pins), default=6) * PIN_SCALE
-            pin_y = max((abs(y) for _p, _x, y in pins), default=6) * PIN_SCALE
-            # Shape geometry can be much bigger than the pin span
-            # (AtoD16's box is 328 units tall, pins span 19).
-            shape_x = shape_y = 48
-            block = prim.shape_block(prim.info(name)["shape"]) if prim.info(name) else None
-            if block:
-                for line in block.splitlines():
-                    if "=" in line and line.split("=", 1)[0].strip() in (
-                            "Line", "PolyLine", "Rectangle", "Ellipse", "Arc", "Block"):
-                        nums = [float(t) for t in line.split("=", 1)[1].replace('"', " ").split(",")
-                                if t.strip() and re.fullmatch(r"-?\d+(?:\.\d+)?", t.strip())]
-                        if nums:
-                            shape_x = max(shape_x, max((abs(v) for v in nums[0::2]), default=0))
-                            shape_y = max(shape_y, max((abs(v) for v in nums[1::2]), default=0))
-            extents.append((max(180, pin_x + 120, shape_x + 80),
-                            max(180, pin_y + 120, shape_y + 80)))
-        col_w = [max(extents[i][0] for i in range(r, len(items), cols))
-                 for r in range(min(cols, len(items)))]
-        row_h = [max(extents[i][1] for i in range(r, len(items), cols))
-                 for r in range(0, len(items), cols)]
-        components: list[dict] = []
-        for idx, (_cat, _top, _sub, name) in enumerate(items):
-            x = 200 + sum(col_w[: idx % cols])
-            y = 200 + sum(row_h[: idx // cols])
-            components.append({"name": name, "part": f"U{idx + 1}", "px": (x, y)})
-        result = build_schematic_free(install, f"Gallery: {subgroup}", components, [])
-        slug = subgroup.replace(" ", "_").replace("/", "_").lower()
-        files.append({"category": cat, "subgroup": subgroup,
-                      "filename": f"gallery_{slug}.cir",
-                      "text": result["text"], "components": components,
-                      "warnings": result.get("warnings", [])})
+    for (cat, subgroup), all_items in by_group.items():
+        chunks = ([all_items[i:i + cols] for i in range(0, len(all_items), cols)]
+                  if split_rows else [all_items])
+        for chunk_no, items in enumerate(chunks):
+            _build_gallery_chunk(install, prim, cat, subgroup, items,
+                                 cols, chunk_no, split_rows, files)
     return {"files": files}
+
+
+def _build_gallery_chunk(install, prim, cat, subgroup, items, cols,
+                         chunk_no, split_rows, files):
+    # Per-component extents from pin coordinates; the row height
+    # and column width are the maxima of that row/column only,
+    # so one tall part (TL494) does not stretch the whole grid.
+    extents: list[tuple[int, int]] = []
+    for _cat, _top, _sub, name in items:
+        pins = prim.pins(name)
+        pin_x = max((abs(x) for _p, x, _y in pins), default=6) * PIN_SCALE
+        pin_y = max((abs(y) for _p, _x, y in pins), default=6) * PIN_SCALE
+        # Shape geometry can be much bigger than the pin span
+        # (AtoD16's box is 328 units tall, pins span 19).
+        shape_x = shape_y = 48
+        block = prim.shape_block(prim.info(name)["shape"]) if prim.info(name) else None
+        if block:
+            for line in block.splitlines():
+                if "=" in line and line.split("=", 1)[0].strip() in (
+                        "Line", "PolyLine", "Rectangle", "Ellipse", "Arc", "Block"):
+                    nums = [float(t) for t in line.split("=", 1)[1].replace('"', " ").split(",")
+                            if t.strip() and re.fullmatch(r"-?\d+(?:\.\d+)?", t.strip())]
+                    if nums:
+                        shape_x = max(shape_x, max((abs(v) for v in nums[0::2]), default=0))
+                        shape_y = max(shape_y, max((abs(v) for v in nums[1::2]), default=0))
+        extents.append((max(180, pin_x + 120, shape_x + 80),
+                        max(180, pin_y + 120, shape_y + 80)))
+    col_w = [max(extents[i][0] for i in range(r, len(items), cols))
+             for r in range(min(cols, len(items)))]
+    row_h = [max(extents[i][1] for i in range(r, len(items), cols))
+             for r in range(0, len(items), cols)]
+    components: list[dict] = []
+    for idx, (_cat, _top, _sub, name) in enumerate(items):
+        x = 200 + sum(col_w[: idx % cols])
+        y = 200 + sum(row_h[: idx // cols])
+        components.append({"name": name, "part": f"U{chunk_no * cols + idx + 1}",
+                           "px": (x, y), "extent": extents[idx]})
+    result = build_schematic_free(install, f"Gallery: {subgroup}", components, [])
+    slug = subgroup.replace(" ", "_").replace("/", "_").lower()
+    if split_rows:
+        slug += f"_r{chunk_no + 1}"
+    files.append({"category": cat, "subgroup": subgroup,
+                  "filename": f"gallery_{slug}.cir",
+                  "text": result["text"], "components": components,
+                  "warnings": result.get("warnings", [])})
 
 
 def compute_nets(parsed: dict) -> dict:
@@ -1215,10 +1236,17 @@ def compute_nets(parsed: dict) -> dict:
     names to pick waveforms (e.g. v(<part>) or a node found from
     operating-point voltages).
     """
+    # Connector definitions (Tie/Jumper/Short) are pure wiring
+    # aids: the GUI shows no node number on their pins and they do
+    # not consume a number in the scan below.  Ground is handled
+    # separately (ground nets, predicted_node 0).
+    CONNECTOR_DEFS = {"Tie", "Jumper", "Short"}
     defs: dict[str, list[tuple[str, int, int]]] = {}
+    definition_by_name: dict[str, str] = {}
     for cd in parsed.get("compdefs", []):
         if cd.get("name"):
             defs[cd["name"]] = [(p["name"], p["x"], p["y"]) for p in cd.get("pins", [])]
+            definition_by_name[cd["name"]] = cd.get("definition") or ""
 
     parent: dict[tuple[int, int], tuple[int, int]] = {}
 
@@ -1252,10 +1280,12 @@ def compute_nets(parsed: dict) -> dict:
         entries = defs.get(comp.get("name") or "", [])
         if not entries:
             entries = [("origin", 0, 0)]
+        is_connector = definition_by_name.get(comp.get("name") or "", "") in CONNECTOR_DEFS
         for pin_name, x, y in entries:
             pos = pin_position(px, rot, (x, y))
             pin_by_coord.setdefault(pos, []).append(
-                {"part": part, "name": comp.get("name"), "pin": pin_name, "xy": list(pos)})
+                {"part": part, "name": comp.get("name"), "pin": pin_name,
+                 "xy": list(pos), "connector": is_connector})
 
     wire_endpoints: set[tuple[int, int]] = set()
     for wire in parsed.get("wires", []):
@@ -1280,6 +1310,8 @@ def compute_nets(parsed: dict) -> dict:
     unconnected: list[dict] = []
     for root in sorted(grouped, key=lambda r: min(p["xy"] for p in grouped[r])):
         pins = sorted(grouped[root], key=lambda p: (p["xy"], p["part"], p["pin"]))
+        if all(p.get("connector") for p in pins):
+            continue  # connector-only group: no net, no node number
         is_ground = any(p["name"] == "Ground" for p in pins)
         # A lone pin no wire endpoint touches is unconnected.
         if len(pins) == 1 and not is_ground and root not in wire_endpoints:
@@ -1313,6 +1345,8 @@ def compute_nets(parsed: dict) -> dict:
             rot = int(comp.get("rot") or 0)
         except (TypeError, ValueError):
             rot = 0
+        if definition_by_name.get(comp.get("name") or "", "") in CONNECTOR_DEFS:
+            continue  # connector pins consume no node number
         for pin_name, x, y in defs.get(comp.get("name") or "", []):
             pos = pin_position(px, rot, (x, y))
             if pos in seen_positions:

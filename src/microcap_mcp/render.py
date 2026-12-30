@@ -133,23 +133,38 @@ def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
                                 stubs.append((bm.group(1), float(bm.group(2)), float(bm.group(3))))
                         prims.append(("block", (n[0], n[1], n[2], n[3]), stubs))
                 elif key == "Root":
-                    m = re.match(r'"([^"]+)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)', val)
+                    # Root="Name",dx,dy,rot: rot uses the same 0..7
+                    # encoding as component rotation (e.g. the NF/NF
+                    # glyphs inside NFV/NFI are drawn rotated 90 deg).
+                    m = re.match(r'"([^"]+)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)'
+                                 r'(?:\s*,\s*(-?[\d.]+))?', val)
                     if m:
-                        prims.append(("root", m.group(1), float(m.group(2)), float(m.group(3))))
+                        prims.append(("root", m.group(1), float(m.group(2)),
+                                      float(m.group(3)),
+                                      int(float(m.group(4))) if m.group(4) else 0))
                 elif key == "Text":
                     # V12 form: bare Text="..." then a TextInfo line
-                    # whose first two numbers are the text origin.
+                    # whose first two numbers are the text origin and
+                    # whose first negative number is the font height
+                    # (e.g. TextInfo=40,25,111,53 , -11,0,"Arial").
                     # V9 form: Text="...",x,y,... on one line.
                     m = re.match(r'"([^"]*)"\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+))?', val)
                     if m:
                         text = m.group(1).replace("\\n", "\n")
                         if m.group(2) is not None:
-                            prims.append(("text", text, float(m.group(2)), float(m.group(3))))
+                            prims.append(("text", text, float(m.group(2)), float(m.group(3)), 12))
                         elif i < len(lines) and lines[i].strip().startswith("TextInfo="):
                             info = _nums(lines[i].partition("=")[2])
                             i += 1
                             if len(info) >= 2:
-                                prims.append(("text", text, info[0], info[1]))
+                                # TextInfo=x,y,x2,y2 , -height,0,"font":
+                                # the font height is the 5th number, not
+                                # the first negative one (y can be < 0).
+                                size = abs(info[4]) if len(info) > 4 and info[4] < 0 else 12
+                                # 6th number: font style bit flags
+                                # (2 = bold, 4 = italic, 1 = underline).
+                                style = int(info[5]) if len(info) > 5 else 0
+                                prims.append(("text", text, info[0], info[1], size, style))
                 elif key in ("PolyOpen", "PolyClosed"):
                     pts: list[tuple[float, float]] = []
                     while i < len(lines) and lines[i].strip().startswith("PolyLine="):
@@ -274,29 +289,38 @@ def _arc_points(bbox, p1, p2, steps: int = 48) -> list[tuple[float, float]]:
             for t in range(steps + 1)]
 
 
-def _expand_shape(prims, shapes, rot, offset, seen):
-    """Yield absolute (pre-Px) draw ops for a shape, following Root."""
+def _expand_shape(prims, shapes, xf, seen):
+    """Yield absolute (pre-Px) draw ops for a shape, following Root.
+
+    ``xf`` maps a point in the current shape's local coordinates to
+    absolute (pre-Px) coordinates.  A Root= sub-shape is first rotated
+    by its own rot code (same 0..7 encoding as component rotation),
+    then translated by (dx, dy), then mapped through the parent xf.
+    """
     for prim in prims:
         kind = prim[0]
         if kind == "root":
-            _, sub_name, dx, dy = prim
+            _, sub_name, dx, dy = prim[:4]
+            sub_rot = prim[4] if len(prim) > 4 else 0
             if sub_name in seen or sub_name not in shapes:
                 continue
-            yield from _expand_shape(shapes[sub_name], shapes, rot,
-                                     (offset[0] + dx, offset[1] + dy), seen | {sub_name})
+
+            def sub_xf(p, xf=xf, sub_rot=sub_rot, dx=dx, dy=dy):
+                q = ROT_TRANSFORMS[sub_rot % 8](p[0], p[1])
+                return xf((q[0] + dx, q[1] + dy))
+
+            yield from _expand_shape(shapes[sub_name], shapes, sub_xf, seen | {sub_name})
             continue
         if kind == "line":
-            yield ("line", _xform((prim[1][0] + offset[0], prim[1][1] + offset[1]), rot),
-                   _xform((prim[2][0] + offset[0], prim[2][1] + offset[1]), rot))
+            yield ("line", xf(prim[1]), xf(prim[2]))
         elif kind == "current":
-            yield ("current", _xform((prim[1][0] + offset[0], prim[1][1] + offset[1]), rot),
-                   _xform((prim[2][0] + offset[0], prim[2][1] + offset[1]), rot))
+            yield ("current", xf(prim[1]), xf(prim[2]))
         elif kind == "poly":
-            yield ("poly", [_xform((p[0] + offset[0], p[1] + offset[1]), rot) for p in prim[1]], prim[2])
+            yield ("poly", [xf(p) for p in prim[1]], prim[2])
         elif kind == "block":
             x1, y1, x2, y2 = prim[1]
-            a = _xform((x1 + offset[0], y1 + offset[1]), rot)
-            b = _xform((x2 + offset[0], y2 + offset[1]), rot)
+            a = xf((x1, y1))
+            b = xf((x2, y2))
             yield ("rect", (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])))
             for stub_kind, sx, sy in prim[2]:
                 if stub_kind == "None":
@@ -305,19 +329,20 @@ def _expand_shape(prims, shapes, rot, offset, seen):
                 # rectangle edge on its side (Inv/Clock variants keep
                 # the line; their bubble is sub-pixel detail).
                 inner = (x1, sy) if sx < x1 else (x2, sy)
-                yield ("line", _xform((sx + offset[0], sy + offset[1]), rot),
-                       _xform((inner[0] + offset[0], inner[1] + offset[1]), rot))
+                yield ("line", xf((sx, sy)), xf(inner))
         elif kind in ("ellipse", "rect"):
             x1, y1, x2, y2 = prim[1]
-            a = _xform((x1 + offset[0], y1 + offset[1]), rot)
-            b = _xform((x2 + offset[0], y2 + offset[1]), rot)
+            a = xf((x1, y1))
+            b = xf((x2, y2))
             yield (kind, (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])))
         elif kind == "arc":
             # Sample in local coords, then transform each point.
             pts = _arc_points(prim[1], prim[2], prim[3])
-            yield ("poly", [_xform((p[0] + offset[0], p[1] + offset[1]), rot) for p in pts], False)
+            yield ("poly", [xf(p) for p in pts], False)
         elif kind == "text":
-            yield ("text", prim[1], _xform((prim[2] + offset[0], prim[3] + offset[1]), rot))
+            yield ("text", prim[1], xf((prim[2], prim[3])),
+                   prim[4] if len(prim) > 4 else 12,
+                   prim[5] if len(prim) > 5 else 0)
 
 
 def _shift_op(op, px):
@@ -334,10 +359,21 @@ def _shift_op(op, px):
     return op
 
 
-def _font(size: int):
+def _font(size: int, style: int = 0):
     from PIL import ImageFont
-    for candidate in (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\Verdana.ttf",
-                      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+    # TextInfo style bits: 1 = underline, 2 = bold, 4 = italic.
+    if style & 2 and style & 4:
+        styled = (r"C:\Windows\Fonts\arialbi.ttf", r"C:\Windows\Fonts\verdanab.ttf",
+                  r"C:\Windows\Fonts\verdanai.ttf")
+    elif style & 2:
+        styled = (r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\verdanab.ttf")
+    elif style & 4:
+        styled = (r"C:\Windows\Fonts\ariali.ttf", r"C:\Windows\Fonts\verdanai.ttf")
+    else:
+        styled = ()
+    for candidate in styled + (r"C:\Windows\Fonts\arial.ttf",
+                               r"C:\Windows\Fonts\Verdana.ttf",
+                               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
         if Path(candidate).is_file():
             try:
                 return ImageFont.truetype(candidate, size)
@@ -412,7 +448,7 @@ def render_schematic(text: str, *, scale: int = 2,
     pin_color = colors.get("Pin Connection", (255, 0, 0))
     # Collect draw ops in schematic px coordinates.
     ops: list[tuple] = []        # (kind, geometry, color)
-    texts: list[tuple[str, tuple[float, float], tuple]] = []
+    texts: list[tuple[str, tuple[float, float], tuple, float]] = []
     # (pin name, (x, y) baseline anchor in schematic units) for
     # Style=ShowPinText components (flip-flops): the label origin is
     # the pin position in shape units plus the Pin trailing offset,
@@ -428,11 +464,15 @@ def render_schematic(text: str, *, scale: int = 2,
             continue
         shape_name = compdefs.get(comp.get("name") or "")
         if shape_name and shape_name in shapes:
-            for op in _expand_shape(shapes[shape_name], shapes, rot, (0, 0), set()):
+            for op in _expand_shape(shapes[shape_name], shapes,
+                                    lambda p, rot=rot: ROT_TRANSFORMS[rot % 8](p[0], p[1]),
+                                    set()):
                 if op[0] == "current":
                     continue  # not visible in GUI screenshots
                 if op[0] == "text":
-                    texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]), comp_color))
+                    texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]),
+                                  comp_color, op[3] if len(op) > 3 else 12,
+                                  op[4] if len(op) > 4 else 0))
                 else:
                     ops.append((_shift_op(op, px), comp_color))
         else:
@@ -441,7 +481,8 @@ def render_schematic(text: str, *, scale: int = 2,
             ops.append((("rect", (px[0] - 24, px[1] - 24, px[0] + 24, px[1] + 24)), comp_color))
         for attr in comp.get("attrs", []):
             if attr["visible"] and attr["value"]:
-                texts.append((attr["value"], (px[0] + attr["on"][0], px[1] + attr["on"][1]), attr_color))
+                texts.append((attr["value"], (px[0] + attr["on"][0], px[1] + attr["on"][1]),
+                              attr_color, 12, 0))
         if comp.get("style") == "ShowPinText":
             meta = compdef_meta.get(comp.get("name") or "")
             if meta:
@@ -453,10 +494,10 @@ def render_schematic(text: str, *, scale: int = 2,
     # (e.g. a battery lead) overpaints a coincident wire segment.
     wire_ops = [(("line", a, b), wire_color) for a, b in circuit["wires"]]
     for gt in circuit["grid_texts"]:
-        texts.append((gt["text"], gt["px"], grid_color))
+        texts.append((gt["text"], gt["px"], grid_color, 12, 0))
     for lab in labels or []:
         try:
-            texts.append((str(lab["text"]), (int(lab["px"][0]), int(lab["px"][1])), _LABEL))
+            texts.append((str(lab["text"]), (int(lab["px"][0]), int(lab["px"][1])), _LABEL, 12, 0))
         except (KeyError, TypeError, ValueError):
             warnings.append(f"bad label {lab!r}")
 
@@ -526,6 +567,17 @@ def render_schematic(text: str, *, scale: int = 2,
                 if offset:
                     pos = (pos[0] + offset[0], pos[1] + offset[1])
                 node_markers.append((str(net["predicted_node"]), pos))
+            # Unconnected pins get their own node number in the GUI
+            # (e.g. every floating flip-flop power pin), placed at
+            # the pin itself.
+            for pin in nets.get("unconnected_pins", []):
+                if pin.get("predicted_node") is None:
+                    continue
+                pos = tuple(pin["xy"])
+                if pos in seen_pos:
+                    continue
+                seen_pos.add(pos)
+                node_markers.append((str(pin["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
     # Red junction dots, measured on GUI screenshots (dot diameter
@@ -563,7 +615,7 @@ def render_schematic(text: str, *, scale: int = 2,
                 _collect(p)
         elif op[0] in ("ellipse", "rect"):
             _collect((op[1][0], op[1][1])); _collect((op[1][2], op[1][3]))
-    for _t, (x, y), _c in texts:
+    for _t, (x, y), _c, _size, _style in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
     for _t, (x, y) in pin_texts:
         xs += [x, x + 40]; ys += [y - 10, y + 2]
@@ -598,12 +650,27 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.line([b, (tip[0] - perp[0], tip[1] - perp[1])], fill=color, width=lw)
         elif op[0] == "poly":
             pts = [S(p) for p in op[1]]
-            if op[2] and len(pts) > 2:
+            # GUI fills closed triangles (emitter arrows, source
+            # arrowheads, Arrow2): they render solid.  Larger
+            # closed polygons (Input/Output ports, Arrow3) stay
+            # outline-only.  PolyClosed=4 with a duplicate point
+            # is a triangle in disguise.
+            if op[2] and len(pts) > 2 and len(set(op[1])) <= 3:
+                draw.polygon(pts, fill=color, outline=color, width=lw)
+            elif op[2] and len(pts) > 2:
                 draw.polygon(pts, outline=color, width=lw)
             else:
                 draw.line(pts, fill=color, width=lw, joint="curve")
         elif op[0] == "ellipse":
-            draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
+            # GUI fills small ellipses (pin bubbles / dots, <=8 units
+            # in both dimensions, e.g. Bubble2 Ellipse=-4,-4,4,4):
+            # they render as solid dots, while larger ellipses
+            # (source circles etc.) stay outline-only.
+            if max(abs(op[1][2] - op[1][0]), abs(op[1][3] - op[1][1])) <= 8:
+                draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))],
+                             outline=color, fill=color, width=lw)
+            else:
+                draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
         elif op[0] == "rect":
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
     for x, y in junction_points:
@@ -638,10 +705,18 @@ def render_schematic(text: str, *, scale: int = 2,
             except (TypeError, ValueError):
                 draw.text(S((x, y - 10)), name, fill=pin_color, font=pin_font)
     # Attribute/Grid text: Height=-12 in the [Page] settings, i.e.
-    # an em of ~12 schematic units (measured on GUI screenshots).
-    font = _font(12 * scale if scale >= 2 else 12)
-    for text, (x, y), color in texts:
-        draw.text(S((x, y)), text, fill=color, font=font)
+    # an em of ~12 schematic units (measured on GUI screenshots);
+    # shape Text uses the height from its TextInfo line.
+    for text, (x, y), color, size, style in texts:
+        font_size = max(1, int(round(size * scale))) if scale >= 2 else max(1, int(round(size)))
+        pos = S((x, y))
+        draw.text(pos, text, fill=color, font=_font(font_size, style))
+        if style & 1:  # underline: line under the drawn text
+            try:
+                bb = draw.textbbox(pos, text, font=_font(font_size, style))
+                draw.line([(bb[0], bb[3] + 1), (bb[2], bb[3] + 1)], fill=color, width=1)
+            except Exception:
+                pass
     import io
     buf = io.BytesIO()
     img.save(buf, format="PNG")

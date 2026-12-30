@@ -267,6 +267,13 @@ def test_view_for_bbox_explicit_scale_centres_pan():
     assert sb == (0, 300)
 
 
+def test_layout_bbox_uses_component_extent():
+    # Wide gallery parts must widen the fit-view bbox, not just ±48.
+    bbox = schematic._layout_bbox(
+        [{"px": (200, 200), "extent": (300, 200)}], [], None)
+    assert bbox == (-100, 0, 500, 400)
+
+
 def test_grid_text_block():
     out = schematic._grid_text_block({"text": "A", "px": (900, 190)})
     assert '[Grid Text]\nText="A"\nPx=900,190\nHeight=-16\nColor=#008000' in out
@@ -416,9 +423,12 @@ V=U1
     nets = schematic.compute_nets(parsed)
     # All three pins unconnected (listed by coordinate).
     assert nets["unconnected_pins"] == [
-        {"part": "U1", "name": "JKFF", "pin": "CLKB", "xy": [328, 360], "predicted_node": 3},
-        {"part": "U1", "name": "JKFF", "pin": "PREB", "xy": [368, 312], "predicted_node": 1},
-        {"part": "U1", "name": "JKFF", "pin": "CLRB", "xy": [368, 408], "predicted_node": 2},
+        {"part": "U1", "name": "JKFF", "pin": "CLKB", "xy": [328, 360],
+         "connector": False, "predicted_node": 3},
+        {"part": "U1", "name": "JKFF", "pin": "PREB", "xy": [368, 312],
+         "connector": False, "predicted_node": 1},
+        {"part": "U1", "name": "JKFF", "pin": "CLRB", "xy": [368, 408],
+         "connector": False, "predicted_node": 2},
     ]
     # With a wire joining CLKB to another component the numbering
     # must still skip the two floating pins.
@@ -447,6 +457,43 @@ Pxs=328,360,328,360
     # Floating PREB/CLRB carry their own predicted numbers (1, 2).
     assert {p["pin"]: p["predicted_node"] for p in nets2["unconnected_pins"]} == {
         "PREB": 1, "CLRB": 2}
+
+
+def test_compute_nets_connector_pins_have_no_node_number():
+    # Tie/Jumper/Short pins are wiring aids: no net, no number, and
+    # they do not shift the numbering of real pins (GUI shows none).
+    from microcap_mcp.cirfile import parse_cir
+    text = """[compdef]
+Name=Tie
+Definition=Tie
+PinCnt=1
+Pin="PinA",0,0
+
+[compdef]
+Name=JKFF
+PinCnt=1
+Pin="CLKB",0,3
+
+[Comp]
+Name=Tie
+Px=100,100
+
+[Attr]
+ON=0,0,PART
+V=U1
+
+[Comp]
+Name=JKFF
+Px=200,200
+
+[Attr]
+ON=0,0,PART
+V=U2
+"""
+    nets = schematic.compute_nets(parse_cir(text))
+    assert nets["unconnected_pins"] == [
+        {"part": "U2", "name": "JKFF", "pin": "CLKB", "xy": [200, 224],
+         "connector": False, "predicted_node": 1}]
 
 
 def test_compute_nets_predicted_node_numbers():

@@ -201,3 +201,87 @@ Pxs=224,300,248,300
 Pxs=224,200,224,300""")
     data, _info = render_schematic(cir, scale=2)
     assert _red_blobs(data) == 3
+
+
+def _single_ellipse_cir(bbox: str) -> str:
+    return f"""[Main]
+Version=12.00
+
+[shapedef]
+Name=Dot
+Ellipse={bbox}
+
+[compdef]
+Name=Dot
+Shape=Dot
+PinCnt=0
+
+[Circuit]
+
+[Comp]
+Name=Dot
+Px=200,200
+
+[Schematic]
+"""
+
+
+def test_closed_triangle_is_filled_pentagon_is_outline():
+    # GUI fills PolyClosed triangles (ISource arrowhead, Arrow2)
+    # but draws larger closed polygons (Input port) outline-only.
+    from io import BytesIO
+
+    from PIL import Image
+
+    def _cir(shape_lines: str) -> str:
+        return f"""[Main]
+Version=12.00
+
+[shapedef]
+Name=Dot
+{shape_lines}
+
+[compdef]
+Name=Dot
+Shape=Dot
+PinCnt=0
+
+[Circuit]
+
+[Comp]
+Name=Dot
+Px=200,200
+
+[Schematic]
+"""
+
+    # Triangle centroid maps to image centre (symmetric bbox pad).
+    tri = _cir("PolyClosed=3\nPolyLine=-4,24\nPolyLine=4,24\nPolyLine=0,32")
+    data, info = render_schematic(tri, scale=2)
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    assert img.getpixel((img.width // 2, img.height // 2)) == (0, 0, 255)
+
+    # Convex pentagon: interior must stay white.
+    pent = _cir("PolyClosed=5\nPolyLine=8,0\nPolyLine=16,-8\n"
+                "PolyLine=48,-8\nPolyLine=48,8\nPolyLine=16,8")
+    data, info = render_schematic(pent, scale=2)
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    assert img.getpixel((img.width // 2, img.height // 2)) != (0, 0, 255)
+
+
+def test_small_ellipse_is_filled_big_ellipse_is_outline():
+    # GUI: Bubble2 (8x8 units) renders as a solid dot; a 24x24
+    # source circle stays hollow.  Single-comp renders put the
+    # ellipse centre at the image centre (bbox pad is symmetric).
+    from io import BytesIO
+
+    from PIL import Image
+
+    for bbox, centre_blue in (("-4,-4,4,4", True), ("-12,12,12,36", False)):
+        data, info = render_schematic(_single_ellipse_cir(bbox), scale=2)
+        assert info["warnings"] == []
+        img = Image.open(BytesIO(data)).convert("RGB")
+        centre = img.getpixel((img.width // 2, img.height // 2))
+        assert (centre == (0, 0, 255)) == centre_blue, (bbox, centre)

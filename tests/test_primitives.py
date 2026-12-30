@@ -222,6 +222,54 @@ Style=8192
     assert info["components"] == 1 and info["warnings"] == []
 
 
+def test_textinfo_height_is_fifth_number_not_negative_y():
+    # TextInfo=37,-22,87,-8 , -11,...: y=-22 must not be read as
+    # the font height (that made "AC Model" render twice too large).
+    from microcap_mcp.render import _parse_shapedefs
+    prims = _parse_shapedefs(
+        '[shapedef]\nName=X\nText="AC Model"\n'
+        'TextInfo=37,-22,87,-8 , -11,0,"Arial"\n')
+    assert prims["X"] == [("text", "AC Model", 37.0, -22.0, 11, 0)]
+
+
+def test_textinfo_style_is_sixth_number():
+    # TextInfo=..., -13,6,...: style 6 = bold (2) + italic (4), as on CPM.
+    from microcap_mcp.render import _parse_shapedefs
+    prims = _parse_shapedefs(
+        '[shapedef]\nName=CPM\nText="CPM"\n'
+        'TextInfo=43,0,74,16 , -13,6,"Arial"\n')
+    assert prims["CPM"] == [("text", "CPM", 43.0, 0.0, 13, 6)]
+
+
+def test_root_rot_and_expansion():
+    # NFV draws TextN.Root/TextF.Root rotated 90 deg (rot=1) inside
+    # the circle; the sub-shape must be rotated before translation.
+    from microcap_mcp.render import _parse_shapedefs, _expand_shape
+    from microcap_mcp.schematic import ROT_TRANSFORMS
+    shapes = _parse_shapedefs(
+        '[shapedef]\nName=N\nLine=0,8,0,0\nLine=0,0,5,8\nLine=5,8,5,0\n'
+        '[shapedef]\nName=Top\nRoot="N",28,-6,1\n')
+    assert shapes["Top"] == [("root", "N", 28.0, -6.0, 1)]
+    ops = list(_expand_shape(shapes["Top"], shapes,
+                             lambda p: ROT_TRANSFORMS[0](p[0], p[1]), set()))
+    # Left vertical (0,8)-(0,0) rotated by (-y, x) -> (-8,0)-(0,0),
+    # then translated by (28,-6): (20,-6)-(28,-6) -- a top bar.
+    assert ops[0] == ("line", (20.0, -6.0), (28.0, -6.0))
+
+
+def test_inject_follows_all_roots():
+    # A shape with two Root= refs must get both sub-shapes injected
+    # (NFV: TextN.Root + TextF.Root; only the first was followed).
+    from microcap_mcp import schematic
+    inst = detect_install()
+    if not inst.found or not (inst.home / "Standard.cmp").is_file():
+        pytest.skip("Micro-Cap installation not found")
+    src = "[Main]\n[Circuit]\n"
+    out = schematic._inject_missing_defs(src, ["NFV"], inst)
+    assert "Name=TextN.Root" in out
+    assert "Name=TextF.Root" in out
+
+
 def test_real_install_gallery_and_digital_defaults():
     inst = detect_install()
     if not inst.found or not inst.data_dir or not (inst.home / "Standard.cmp").is_file():
