@@ -149,6 +149,38 @@ def test_render_cursor_columns_and_mode():
     assert info["cursors"]["left_x"] == 0.0
 
 
+def test_render_multi_plt_groups():
+    # Two Plt groups -> two stacked plots, each with its own Y range.
+    defs = [
+        {"plt": "1", "page": "AND", "yexp": "v(1)", "xrng": "0.15,1e-6",
+         "yrng": "8,-2", "grid_x": "0.03", "grid_y": "2",
+         "line_color": "#0000FF", "enable": "Enable"},
+        {"plt": "2", "page": "AND", "yexp": "v(2)", "xrng": "0.15,1e-6",
+         "yrng": "7.5", "grid_x": "0.03", "grid_y": "1.5",
+         "line_color": "#FF0000", "enable": "Enable"},
+    ]
+    rows = [[i * 0.005, 5.0 if 0.05 <= i * 0.005 <= 0.1 else 0.0,
+             1.0] for i in range(31)]
+    table = {"columns": ["T", "v(1)", "v(2)"], "units": ["(Secs)", "(V)", "(V)"],
+             "rows": rows}
+    _, info = waveform.render_waveform(table, title="c.cir", defs=defs)
+    assert info["groups"] == [
+        {"page": "AND", "columns": ["v(1)"]},
+        {"page": "AND", "columns": ["v(2)"]},
+    ]
+    assert info["x_range"] == [1e-6, 0.15]
+    assert info["y_range"] == [8.0, -2.0]
+
+
+def test_render_dec_lane():
+    rows = [[i * 1e-8, 1.0 if i % 2 else 0.0, i % 16] for i in range(33)]
+    table = {"columns": ["T", "d(1)", "dec(17,13,9,5)"],
+             "units": ["(Secs)", "(V)", "(V)"], "rows": rows}
+    data, info = waveform.render_waveform(table, width=1255)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert info["digital"] is True
+
+
 def test_render_missing_table_rejected():
     with pytest.raises(ValueError):
         waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),

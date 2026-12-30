@@ -62,10 +62,13 @@ def parse_waveform_defs(text: str) -> list[dict]:
         out.append({
             "analysis": kv.get("Analysis", ""),
             "plt": kv.get("Plt", ""),
+            "page": kv.get("Page", ""),
             "xexp": kv.get("XExp", ""),
             "yexp": kv.get("YExp", ""),
             "xrng": kv.get("XRng", ""),
             "yrng": kv.get("YRng", ""),
+            "grid_x": kv.get("Range Grid X", ""),
+            "grid_y": kv.get("Range Grid Y", ""),
             "line_color": kv.get("Line Color", ""),
             "text_color": kv.get("Text Color", ""),
             "enable": kv.get("Enable", "Enable"),
@@ -89,17 +92,35 @@ def _parse_float(value: str) -> float | None:
         return None
 
 
-def _parse_yrng(value: str) -> tuple[float, float] | None:
-    """'120,-80' -> (ymax, ymin) — the .cir order is max,min."""
+def _parse_yrng(value: str, grid: float | None = None) -> tuple[float, float] | None:
+    """'120,-80' -> (ymax, ymin) — the .cir order is max,min.  A
+    single number is ymax; ymin = ymax - 5*grid (GUI default)."""
     if not value or value.strip().lower() == "auto":
         return None
     parts = value.split(",")
-    if len(parts) != 2:
+    hi = _parse_float(parts[0])
+    if hi is None:
         return None
-    hi, lo = _parse_float(parts[0]), _parse_float(parts[1])
-    if hi is None or lo is None:
+    if len(parts) == 2:
+        lo = _parse_float(parts[1])
+        return (hi, lo) if lo is not None else None
+    if grid:
+        return (hi, hi - 5 * grid)
+    return None
+
+
+def _parse_xrng(value: str) -> tuple[float, float] | None:
+    """'0.15,1e-6' -> (xmax, xmin); a single number is xmax."""
+    if not value or value.strip().lower() == "auto":
         return None
-    return (hi, lo)
+    parts = value.split(",")
+    hi = _parse_float(parts[0])
+    if hi is None:
+        return None
+    if len(parts) == 2:
+        lo = _parse_float(parts[1])
+        return (hi, lo) if lo is not None else None
+    return (hi, 0.0)
 
 
 # ---------------------------------------------------------------- formatting
@@ -114,7 +135,12 @@ def _si_prefix(max_abs: float) -> str:
 
 def _fmt(value: float, prefix: str, decimals: int = 2) -> str:
     scale = 10 ** (-next(e for e, p in _SI_PREFIX.items() if p == prefix))
-    return f"{value * scale:.{decimals}f}{prefix}"
+    scaled = value * scale
+    # GUI switches to scientific notation when the scaled mantissa
+    # drops below 1 (e.g. 1.00E-03m).
+    if value != 0 and abs(scaled) < 1.0:
+        return f"{scaled:.{decimals}E}{prefix}"
+    return f"{scaled:.{decimals}f}{prefix}"
 
 
 def _nice_step(span: float, divisions: int = 5) -> float:
@@ -183,7 +209,12 @@ def _series_points(table: dict, col: int) -> list[tuple[float, float]]:
 
 
 def _is_digital_column(table: dict, col: int) -> bool:
-    if not re.match(r"^\s*d\(", table["columns"][col], re.I):
+    name = table["columns"][col]
+    if re.match(r"^\s*dec\(", name, re.I):
+        pts = _series_points(table, col)
+        return bool(pts) and all(float(y).is_integer() and 0 <= y <= 15
+                                 for _, y in pts)
+    if not re.match(r"^\s*d\(", name, re.I):
         return False
     pts = _series_points(table, col)
     return bool(pts) and all(y in (0.0, 1.0) for _, y in pts)
@@ -222,6 +253,8 @@ def _select_series(table: dict, columns, defs) -> list[dict]:
             "unit": table["units"][col] if len(table.get("units", [])) > col else None,
             "points": _series_points(table, col),
             "digital": _is_digital_column(table, col),
+            "dec": bool(re.match(r"^\s*dec\(", name, re.I)),
+            "def": d,
         })
     return series
 
@@ -248,7 +281,8 @@ def _legend_entry(draw, x, y, s, letter, font):
         draw.text((x + 7, y + 2), letter, font=_font(11), fill=s["color"],
                   anchor="ma")
     label = s["name"]
-    if s["unit"] and not re.match(r"^\s*d\(", s["name"], re.I):
+    if s["unit"] and not re.match(r"^\s*d\(", s["name"], re.I) \
+            and not s.get("dec"):
         label = f"{label} {s['unit']}" if s["unit"].startswith("(") \
             else f"{label} ({s['unit']})"
     draw.text((x + 16, y), label, font=font, fill=s["color"], anchor="la")
@@ -258,14 +292,34 @@ def _legend_entry(draw, x, y, s, letter, font):
 
 
 def _draw_tabs(draw, width, y, title, analysis_label):
-    """Bottom GUI chrome: navigation buttons + MAIN tab, file tabs."""
-    nav = [("▼", 14), ("|◀", 16), ("◀", 14), ("▶", 14), ("▶|", 16)]
+    """Bottom GUI chrome: navigation buttons + MAIN tab, file tabs.
+
+    Triangles are drawn as polygons: the default font (Arial) has no
+    ◀/▶ glyphs and would render tofu boxes."""
+    nav = [("down", 14), ("first", 16), ("left", 14), ("right", 14), ("last", 16)]
     x = 8
-    for glyph, w in nav:
+    for kind, w in nav:
         draw.rectangle([x, y, x + w, y + 20], fill=(240, 240, 240),
                        outline=(128, 128, 128), width=1)
-        draw.text((x + w / 2, y + 2), glyph, font=_font(11), fill=(0, 0, 0),
-                  anchor="ma")
+        cx, cy = x + w / 2, y + 10
+        if kind == "down":
+            draw.polygon([(cx - 4, y + 6), (cx + 4, y + 6), (cx, y + 15)],
+                         fill=(0, 0, 0))
+        elif kind in ("left", "first"):
+            if kind == "first":
+                draw.line([(x + 3, y + 5), (x + 3, y + 15)], fill=(0, 0, 0), width=2)
+            draw.polygon([(x + w - 5 if kind == "first" else cx + 4, y + 6),
+                          (x + w - 5 if kind == "first" else cx + 4, y + 14),
+                          (cx - 3 if kind == "first" else cx - 4, y + 10)],
+                         fill=(0, 0, 0))
+        else:
+            if kind == "last":
+                draw.line([(x + w - 3, y + 5), (x + w - 3, y + 15)],
+                          fill=(0, 0, 0), width=2)
+            draw.polygon([(x + 4 if kind == "last" else cx - 4, y + 6),
+                          (x + 4 if kind == "last" else cx - 4, y + 14),
+                          (cx + 3 if kind == "last" else cx + 4, y + 10)],
+                         fill=(0, 0, 0))
         x += w + 2
     draw.polygon([(x, y + 20), (x + 10, y), (x + 62, y), (x + 72, y + 20)],
                  fill=(255, 255, 255), outline=(128, 128, 128))
@@ -299,19 +353,20 @@ def render_waveform(table: dict, *, title: str | None = None,
                     log_x: bool = False) -> tuple[bytes, dict]:
     """Render a waveform table as a Micro-Cap Scope picture.
 
-    Layout follows the GUI (measured from lab report screenshots):
-    plot 54..1483 x 25..868 at width 1520, dashed grid, blue axes,
-    filename title.  Analog footer: per-curve Left/Right/Delta/Slope
-    rows with an L/R/B legend box and a T row.  Digital signals get
-    one fixed-height lane each from the top, with the legend inside
-    the plot (expression, Left, Right values).  ``markers``:
-    "none" | "high_low" | "peak_valley".  ``cursors_pair`` is
-    (Left x, Right x); ``left_column``/``right_column`` say which
-    curve each cursor tag belongs to (default: first column).
-    ``cursor_mode`` ("peak", "valley", "high", "low") places the
-    Left cursor on the first such extremum of the first column and
-    the Right cursor on the next one, like the Scope toolbar
-    Peak/Valley buttons; an explicit ``cursors_pair`` wins.
+    Series are grouped by the .cir ``[WaveForm]`` ``Plt`` field: one
+    plot (with its own footer) per group, stacked like the GUI.
+    Without defs everything goes to a single plot.  ``XRng``/``YRng``
+    and ``Range Grid X/Y`` from the first def of a group set the
+    ranges and tick steps; otherwise GUI Auto scaling is used.
+    Digital ``d(n)`` signals get fixed-height lanes; ``dec(...)``
+    columns get diamond lanes with the value printed.  ``markers``:
+    "none" | "high_low" | "peak_valley" (cursor placement on
+    extrema).  ``cursors_pair`` is (Left x, Right x);
+    ``left_column``/``right_column`` pick the attached curve per
+    plot (default: first series of the plot).  ``cursor_mode``
+    ("peak", "valley", "high", "low") places the Left cursor on the
+    first such extremum of the first column and the Right cursor on
+    the next one, like the Scope toolbar Peak/Valley buttons.
     """
     if markers not in ("none", "high_low", "peak_valley"):
         raise ValueError("markers must be 'none', 'high_low' or 'peak_valley'")
@@ -320,52 +375,24 @@ def render_waveform(table: dict, *, title: str | None = None,
     series = _select_series(table, columns, defs)
     if not series or not any(s["points"] for s in series):
         raise ValueError("no plottable waveform columns")
-    digital = all(s["digital"] for s in series)
-    by_name = {s["name"]: s for s in series}
 
-    xs = [p[0] for s in series for p in s["points"]]
-    if x_max is not None:
-        xmin, xmax = min(0.0, min(xs)), x_max
-    else:
-        xmin, xmax = min(xs), max(xs)
-    if xmax <= xmin:
-        xmax = xmin + 1.0
+    groups: list[dict] = []
+    index: dict[str, int] = {}
+    for s in series:
+        d = s["def"] or {}
+        key = (d.get("page", ""), d.get("plt") or "")
+        if key in index:
+            groups[index[key]]["series"].append(s)
+        else:
+            index[key] = len(groups)
+            groups.append({
+                "page": d.get("page", ""),
+                "series": [s],
+            })
 
-    if defs:
-        for d in defs:
-            if d.get("enable", "Enable").strip().lower() == "hide":
-                continue
-            if x_max is None and d.get("xrng"):
-                v = _parse_float(d["xrng"])
-                if v is not None and v > xmin:
-                    xmax = v
-            if y_range is None and d.get("yrng"):
-                y_range = _parse_yrng(d["yrng"])
-            break
-
-    # GUI Auto Y: pad 10%, align to nice ticks.  Digital: fixed
-    # lanes from the top (89 px at width 1255 in the lab reports).
-    lane_h = max(50, round(width * 89 / 1255))
-    plot_h = round(width * 893 / 1255) if digital else round(width * 843 / 1520)
-    if digital:
-        ylo = yhi = None
-    else:
-        if y_range is None:
-            ys = [p[1] for s in series for p in s["points"]]
-            lo, hi = min(ys), max(ys)
-            step = _nice_step(hi - lo, 5)
-            lo = math.floor(lo / step) * step
-            hi = lo + 5 * step  # GUI Auto: 5 intervals, 6 ticks
-            y_range = (hi, lo)
-        yhi, ylo = y_range
-        if yhi <= ylo:
-            yhi = ylo + 1.0
-
-    # Resolve cursors (explicit pair, cursor_mode, or none).  In the
-    # GUI Peak/Valley/High/Low are cursor modes, not drawn markers:
-    # markers="peak_valley"/"high_low" place the cursors on extrema.
+    # Resolve cursors (explicit pair, cursor_mode, or markers).
+    first = series[0]
     if cursors_pair is None and cursor_mode is None and markers != "none":
-        first = series[0]
         try:
             if markers == "high_low":
                 ext = cursors.global_extrema(table, first["col"])
@@ -384,7 +411,6 @@ def render_waveform(table: dict, *, title: str | None = None,
         except (ValueError, IndexError):
             cursors_pair = None
     if cursors_pair is None and cursor_mode:
-        first = series[0]
         try:
             if cursor_mode in ("peak", "valley"):
                 hits = cursors.local_extrema(
@@ -398,76 +424,6 @@ def render_waveform(table: dict, *, title: str | None = None,
                                 hits[1]["x"] if len(hits) > 1 else hits[0]["x"])
         except (ValueError, IndexError):
             cursors_pair = None
-    left_col = by_name.get(left_column or series[0]["name"], series[0])
-    right_col = by_name.get(right_column or series[0]["name"], series[0])
-
-    from PIL import Image, ImageDraw
-    scale = width / 1520.0
-    if digital:
-        dscale = width / 1255.0
-        left, right, top = round(140 * dscale), round(26 * dscale), round(22 * dscale)
-        footer_h = round(110 * dscale)
-    else:
-        left, right, top = round(54 * scale), round(37 * scale), round(25 * scale)
-        footer_h = round(56 * scale) + (len(series) + 1) * round(20 * scale) \
-            + round(46 * scale)
-    font = _font(max(11, round(13 * scale)))
-    bold = _font(max(11, round(13 * scale)), style=2)
-    plot_w = width - left - right
-    height = top + plot_h + footer_h
-    img = Image.new("RGB", (width, height), "white")
-    draw = ImageDraw.Draw(img)
-    x0, y0 = left, top
-    x1, y1 = left + plot_w, top + plot_h
-
-    def px(x: float) -> float:
-        if log_x:
-            return x0 + (math.log10(x) - math.log10(xmin)) / (
-                math.log10(xmax) - math.log10(xmin)) * plot_w
-        return x0 + (x - xmin) / (xmax - xmin) * plot_w
-
-    def py_analog(y: float) -> float:
-        return y0 + (yhi - y) / (yhi - ylo) * plot_h
-
-    def py_lane(si: int, y: float) -> float:
-        return y0 + si * lane_h + (1 - y) * (lane_h - 12) + 10
-
-    if title:
-        draw.text((width / 2, 8), title, font=bold, fill=_AXIS, anchor="ma")
-
-    if log_x and xmin > 0:
-        xticks = _log_ticks(xmin, xmax)
-    else:
-        _, xticks = _ticks(xmin, xmax, 5)
-    x_prefix = _si_prefix(max(abs(xmin), abs(xmax)))
-    for ti, t in enumerate(xticks):
-        if t < xmin - 1e-12 or t > xmax + 1e-12:
-            continue
-        _dashed_line(draw, (px(t), y0), (px(t), y1), _GRID)
-        anchor = "la" if ti == 0 else ("ra" if ti == len(xticks) - 1 else "ma")
-        draw.text((px(t), y1 + 4), _fmt(t, x_prefix), font=font, fill=_AXIS,
-                  anchor=anchor)
-    if digital:
-        for si, s in enumerate(series):
-            # Digital waveforms are steps: horizontal, then vertical
-            # at the next sample's x (as in the GUI).
-            pts: list[tuple[float, float]] = []
-            for j, (x, y) in enumerate(s["points"]):
-                if j:
-                    pts.append((px(x), py_lane(si, s["points"][j - 1][1])))
-                pts.append((px(x), py_lane(si, y)))
-            draw.line(pts, fill=s["color"], width=max(1, round(2 * scale)))
-    else:
-        _, yticks = _ticks(ylo, yhi, 5)
-        y_prefix = _si_prefix(max(abs(ylo), abs(yhi)))
-        for t in yticks:
-            _dashed_line(draw, (x0, py_analog(t)), (x1, py_analog(t)), _GRID)
-            draw.text((x0 - 6, py_analog(t)), _fmt(t, y_prefix), font=font,
-                      fill=_AXIS, anchor="ra")
-        for s in series:
-            draw.line([(px(x), py_analog(y)) for x, y in s["points"]],
-                      fill=s["color"], width=max(1, round(2 * scale)))
-    draw.rectangle([x0, y0, x1, y1], outline=_BORDER, width=1)
 
     # Peak/Valley extrema are reported in info (and drive the cursor
     # placement above); the GUI draws no circles or labels for them.
@@ -492,137 +448,285 @@ def render_waveform(table: dict, *, title: str | None = None,
                 marker_info.append({"column": s["name"], "kind": kind,
                                     "x": hit["x"], "y": hit["y"]})
 
-    # Left/Right cursors: dashed lines, square handles on the
-    # attached curve, yellow tags with that curve's value.
-    cursor_info = None
-    if cursors_pair:
-        cx_left, cx_right = cursors_pair
-        for cx in (cx_left, cx_right):
-            _dashed_line(draw, (px(cx), y0), (px(cx), y1), _CURSOR, dash=8, gap=5)
-        for cx, col in ((cx_left, left_col), (cx_right, right_col)):
-            try:
-                hit = cursors.go_to_x(table, col["col"], cx)
-            except (ValueError, IndexError):
-                continue
-            py = py_lane(series.index(col), hit["y"]) if digital \
-                else py_analog(hit["y"])
-            draw.rectangle([px(cx) - 4, py - 4, px(cx) + 4, py + 4],
-                           fill="white", outline=(0, 0, 0), width=1)
-            _draw_tag(draw, px(cx), py,
-                      f"{_fmt(cx, x_prefix, 3)},{_fmt(hit['y'], _si_prefix(abs(hit['y'])), 0 if digital else 3)}",
-                      font, x1)
-        cursor_info = {"left_x": cx_left, "right_x": cx_right,
-                       "left_column": left_col["name"],
-                       "right_column": right_col["name"],
-                       "mode": cursor_mode, "columns": []}
-        for s in series:
-            try:
-                a = cursors.go_to_x(table, s["col"], cx_left)
-                b = cursors.go_to_x(table, s["col"], cx_right)
-            except (ValueError, IndexError):
-                continue
-            cursor_info["columns"].append({
-                "column": s["name"], "left": a["y"], "right": b["y"],
-                "delta": b["y"] - a["y"],
-                "slope": (b["y"] - a["y"]) / (cx_right - cx_left)
-                if cx_right != cx_left else None,
-            })
+    from PIL import Image, ImageDraw
+    scale = width / 1520.0
+    font = _font(max(11, round(13 * scale)))
+    bold = _font(max(11, round(13 * scale)), style=2)
 
-    # Footer: x tick labels, then header row, then value rows.
-    # Columns are right-aligned at major x ticks (GUI layout).
-    row_h = round(20 * (width / 1255.0 if digital else scale))
-    if digital:
-        fy = y1 + round(40 * width / 1255.0)
-        hdr_y = y1 + round(25 * width / 1255.0)
-    else:
-        fy = y1 + round(57 * scale)
-        hdr_y = y1 + round(37 * scale)
-    def _col_x(n: int) -> list[float]:
-        if len(xticks) >= 2 + n:
-            return [px(xticks[i]) for i in range(2, 2 + n)]
-        frac = [0.40, 0.60, 0.80, 0.98][:n]
-        return [x0 + f * plot_w for f in frac]
-    if digital:
-        dscale = width / 1255.0
-        # Legend in the left margin, per lane: box, expr, Left, Right.
-        for si, s in enumerate(series):
-            ly = y0 + si * lane_h + round(lane_h * 0.66)
-            letter = ""
-            if left_col is s and right_col is s:
-                letter = "B"
-            elif left_col is s:
-                letter = "L"
-            elif right_col is s:
-                letter = "R"
-            _legend_entry(draw, round(8 * dscale), ly, s, letter, font)
-            if si == 0:
-                draw.text((round(84 * dscale), ly - round(18 * dscale)),
-                          "Left", font=font, fill=_AXIS, anchor="ma")
-                draw.text((round(120 * dscale), ly - round(18 * dscale)),
-                          "Right", font=font, fill=_AXIS, anchor="ma")
-            if cursor_info:
-                for off, val in ((100, cursor_info["columns"][si]["left"]),
-                                 (128, cursor_info["columns"][si]["right"])):
-                    draw.text((round(off * dscale), ly),
-                              _fmt(val, _si_prefix(abs(val)), 0)
-                              if val in (0.0, 1.0) else
-                              _fmt(val, _si_prefix(abs(val)), 3),
-                              font=font, fill=s["color"], anchor="ma")
-        # Footer: Left / Right / Delta of the x coordinate only.
-        headers = ("Left", "Right", "Delta")
-        col_x = _col_x(3)
-        if cursor_info:
-            for hx, h in zip(col_x, headers):
-                draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
-        _xu = table["units"][0] if table.get("units") else ""
-        draw.text((x0, hdr_y),
-                  f"{table['columns'][0]} {_xu}" if _xu.startswith("(")
-                  else (f"{table['columns'][0]} ({_xu})" if _xu
-                        else table["columns"][0]),
-                  font=font, fill=_AXIS, anchor="la")
-        if cursor_info:
-            vals = (cx_left, cx_right, cx_right - cx_left)
-            for hx, v in zip(col_x, vals):
-                draw.text((hx, fy), _fmt(v, x_prefix, 3), font=font,
-                          fill=_AXIS, anchor="ra")
-    else:
-        headers = ("Left", "Right", "Delta", "Slope")
-        col_x = _col_x(4)
-        if cursor_info:
-            for hx, h in zip(col_x, headers):
-                draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
-        for ri, s in enumerate(series):
-            letter = ""
-            if left_col is s and right_col is s:
-                letter = "B"
-            elif left_col is s:
-                letter = "L"
-            elif right_col is s:
-                letter = "R"
-            _legend_entry(draw, x0, fy + ri * row_h, s, letter, font)
-            if cursor_info:
-                row = cursor_info["columns"][ri]
-                for hx, v in zip(col_x, (row["left"], row["right"],
-                                         row["delta"], row["slope"])):
-                    if v is None:
-                        continue
-                    draw.text((hx, fy + ri * row_h),
-                              _fmt(v, _si_prefix(abs(v)), 3),
-                              font=font, fill=s["color"], anchor="ra")
-        ty = fy + len(series) * row_h
-        x_unit = table["units"][0] if table.get("units") else ""
-        _tlabel = (f"{table['columns'][0]} {x_unit}" if x_unit.startswith("(")
-                   else (f"{table['columns'][0]} ({x_unit})" if x_unit
-                         else table["columns"][0]))
-        if cursor_info:
-            draw.text((x0, ty), _tlabel, font=font, fill=_AXIS, anchor="la")
-            for hx, v in zip(col_x, (cx_left, cx_right, cx_right - cx_left, 1.0)):
-                draw.text((hx, ty), _fmt(v, x_prefix, 3) if v != 1.0 else "1.000",
-                          font=font, fill=_AXIS, anchor="ra")
+    def _group_geometry(g: dict) -> dict:
+        gs = g["series"]
+        digital = all(s["digital"] for s in gs)
+        d0 = gs[0].get("def") or {}
+        if digital:
+            dscale = width / 1255.0
+            left, right = round(140 * dscale), round(26 * dscale)
+            plot_h = round(893 * dscale)
+            lane_h = max(50, round(89 * dscale))
+            footer_h = round(110 * dscale)
         else:
-            # No cursors: GUI centres the x-axis label under the plot.
-            draw.text((width / 2, ty), _tlabel, font=font, fill=_AXIS,
-                      anchor="ma")
+            left, right = round(54 * scale), round(37 * scale)
+            plot_h = round(843 * scale)
+            lane_h = 0
+            footer_h = round(56 * scale) + (len(gs) + 1) * round(20 * scale) \
+                + round(46 * scale)
+        xs = [p[0] for s in gs for p in s["points"]]
+        xr = _parse_xrng(d0.get("xrng", "")) if d0 else None
+        if xr:
+            xmax, xmin = xr
+        elif x_max is not None:
+            xmin, xmax = min(0.0, min(xs)), x_max
+        else:
+            xmin, xmax = min(xs), max(xs)
+        if xmax <= xmin:
+            xmax = xmin + 1.0
+        grid_x = _parse_float(d0.get("grid_x", "")) if d0 else None
+        grid_y = _parse_float(d0.get("grid_y", "")) if d0 else None
+        yr = _parse_yrng(d0.get("yrng", ""), grid_y) if d0 else None
+        if yr is None and y_range is not None:
+            yr = y_range
+        if digital:
+            yhi = ylo = None
+        else:
+            if yr is None:
+                ys = [p[1] for s in gs for p in s["points"]]
+                lo, hi = min(ys), max(ys)
+                step = _nice_step(hi - lo, 5)
+                lo = math.floor(lo / step) * step
+                hi = lo + 5 * step  # GUI Auto: 5 intervals, 6 ticks
+                yr = (hi, lo)
+            yhi, ylo = yr
+            if yhi <= ylo:
+                yhi = ylo + 1.0
+        return {"digital": digital, "left": left, "right": right,
+                "plot_h": plot_h, "lane_h": lane_h, "footer_h": footer_h,
+                "xmin": xmin, "xmax": xmax, "yhi": yhi, "ylo": ylo,
+                "grid_x": grid_x, "grid_y": grid_y, "yr_from_def": yr is not None}
+
+    geos = [_group_geometry(g) for g in groups]
+    first_digital = geos[0]["digital"]
+    top0 = round(22 * width / 1255.0) if first_digital else round(25 * scale)
+    height = top0 + sum(ge["plot_h"] + ge["footer_h"] for ge in geos) + 50
+    img = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(img)
+
+    def _draw_group(g: dict, ge: dict, y0: int, first_group: bool) -> tuple[int, dict | None]:
+        gs = g["series"]
+        digital = ge["digital"]
+        x0 = ge["left"]
+        plot_w = width - ge["left"] - ge["right"]
+        x1, y1 = x0 + plot_w, y0 + ge["plot_h"]
+        xmin, xmax, yhi, ylo = ge["xmin"], ge["xmax"], ge["yhi"], ge["ylo"]
+        lane_h = ge["lane_h"]
+
+        def px(x: float) -> float:
+            if log_x and xmin > 0:
+                return x0 + (math.log10(x) - math.log10(xmin)) / (
+                    math.log10(xmax) - math.log10(xmin)) * plot_w
+            return x0 + (x - xmin) / (xmax - xmin) * plot_w
+
+        def py_analog(y: float) -> float:
+            return y0 + (yhi - y) / (yhi - ylo) * ge["plot_h"]
+
+        def py_lane(si: int, y: float) -> float:
+            return y0 + si * lane_h + (1 - y) * (lane_h - 12) + 10
+
+        if first_group and title:
+            t = f"{title} {g['page']}" if g["page"] else title
+            draw.text((width / 2, 8), t, font=bold, fill=_AXIS, anchor="ma")
+
+        if log_x and xmin > 0:
+            xticks = _log_ticks(xmin, xmax)
+        elif ge["grid_x"]:
+            xticks = []
+            v = xmin
+            while v <= xmax + 1e-9 * max(1.0, abs(xmax)):
+                xticks.append(round(v, 12))
+                v += ge["grid_x"]
+        else:
+            _, xticks = _ticks(xmin, xmax, 5)
+        x_prefix = _si_prefix(max(abs(xmin), abs(xmax)))
+        for ti, t in enumerate(xticks):
+            if t < xmin - 1e-12 or t > xmax + 1e-12:
+                continue
+            _dashed_line(draw, (px(t), y0), (px(t), y1), _GRID)
+            anchor = "la" if ti == 0 else ("ra" if ti == len(xticks) - 1 else "ma")
+            draw.text((px(t), y1 + 4), _fmt(t, x_prefix), font=font, fill=_AXIS,
+                      anchor=anchor)
+        if digital:
+            for si, s in enumerate(gs):
+                if s.get("dec"):
+                    pts = s["points"]
+                    cy = y0 + si * lane_h + lane_h / 2
+                    for j in range(len(pts) - 1):
+                        mx = (px(pts[j][0]) + px(pts[j + 1][0])) / 2
+                        draw.polygon(
+                            [(px(pts[j][0]), cy), (mx, cy - lane_h * 0.35),
+                             (px(pts[j + 1][0]), cy), (mx, cy + lane_h * 0.35)],
+                            outline=s["color"], width=max(1, round(2 * scale)))
+                        draw.text((mx, cy), str(int(pts[j][1])), font=font,
+                                  fill=s["color"], anchor="ma")
+                else:
+                    pts: list[tuple[float, float]] = []
+                    for j, (x, y) in enumerate(s["points"]):
+                        if j:
+                            pts.append((px(x), py_lane(si, s["points"][j - 1][1])))
+                        pts.append((px(x), py_lane(si, y)))
+                    draw.line(pts, fill=s["color"], width=max(1, round(2 * scale)))
+        else:
+            if ge["grid_y"] and ge["yr_from_def"]:
+                yticks = []
+                v = ylo
+                while v <= yhi + 1e-9 * max(1.0, abs(yhi)):
+                    yticks.append(round(v, 12))
+                    v += ge["grid_y"]
+            else:
+                _, yticks = _ticks(ylo, yhi, 5)
+            y_prefix = _si_prefix(max(abs(ylo), abs(yhi)))
+            for t in yticks:
+                _dashed_line(draw, (x0, py_analog(t)), (x1, py_analog(t)), _GRID)
+                draw.text((x0 - 6, py_analog(t)), _fmt(t, y_prefix), font=font,
+                          fill=_AXIS, anchor="ra")
+            for s in gs:
+                draw.line([(px(x), py_analog(y)) for x, y in s["points"]],
+                          fill=s["color"], width=max(1, round(2 * scale)))
+        draw.rectangle([x0, y0, x1, y1], outline=_BORDER, width=1)
+
+        by_name = {s["name"]: s for s in gs}
+        left_col = by_name.get(left_column or gs[0]["name"], gs[0])
+        right_col = by_name.get(right_column or gs[0]["name"], gs[0])
+
+        cursor_info = None
+        if cursors_pair:
+            cx_left, cx_right = cursors_pair
+            for cx in (cx_left, cx_right):
+                _dashed_line(draw, (px(cx), y0), (px(cx), y1), _CURSOR, dash=8, gap=5)
+            for cx, col in ((cx_left, left_col), (cx_right, right_col)):
+                try:
+                    hit = cursors.go_to_x(table, col["col"], cx)
+                except (ValueError, IndexError):
+                    continue
+                if digital and col.get("dec"):
+                    py = y0 + gs.index(col) * lane_h + lane_h / 2
+                elif digital:
+                    py = py_lane(gs.index(col), hit["y"])
+                else:
+                    py = py_analog(hit["y"])
+                draw.rectangle([px(cx) - 4, py - 4, px(cx) + 4, py + 4],
+                               fill="white", outline=(0, 0, 0), width=1)
+                _draw_tag(draw, px(cx), py,
+                          f"{_fmt(cx, _si_prefix(abs(cx)), 3)},"
+                          f"{_fmt(hit['y'], _si_prefix(abs(hit['y'])), 0 if digital else 3)}",
+                          font, x1)
+            cursor_info = {"left_x": cx_left, "right_x": cx_right,
+                           "left_column": left_col["name"],
+                           "right_column": right_col["name"],
+                           "mode": cursor_mode, "columns": []}
+            for s in gs:
+                try:
+                    a = cursors.go_to_x(table, s["col"], cx_left)
+                    b = cursors.go_to_x(table, s["col"], cx_right)
+                except (ValueError, IndexError):
+                    continue
+                cursor_info["columns"].append({
+                    "column": s["name"], "left": a["y"], "right": b["y"],
+                    "delta": b["y"] - a["y"],
+                    "slope": (b["y"] - a["y"]) / (cx_right - cx_left)
+                    if cx_right != cx_left else None,
+                })
+
+        # Footer for this plot.
+        row_h = round(20 * (width / 1255.0 if digital else scale))
+        if digital:
+            fy = y1 + round(40 * width / 1255.0)
+            hdr_y = y1 + round(25 * width / 1255.0)
+        else:
+            fy = y1 + round(57 * scale)
+            hdr_y = y1 + round(37 * scale)
+
+        def _col_x(n: int) -> list[float]:
+            if len(xticks) >= 2 + n:
+                return [px(xticks[i]) for i in range(2, 2 + n)]
+            frac = [0.40, 0.60, 0.80, 0.98][:n]
+            return [x0 + f * plot_w for f in frac]
+
+        def _letter(s) -> str:
+            if left_col is s and right_col is s:
+                return "B"
+            if left_col is s:
+                return "L"
+            if right_col is s:
+                return "R"
+            return ""
+
+        if digital:
+            dscale = width / 1255.0
+            for si, s in enumerate(gs):
+                ly = y0 + si * lane_h + round(lane_h * 0.66)
+                _legend_entry(draw, round(8 * dscale), ly, s, _letter(s), font)
+                if si == 0:
+                    draw.text((round(84 * dscale), ly - round(18 * dscale)),
+                              "Left", font=font, fill=_AXIS, anchor="ma")
+                    draw.text((round(120 * dscale), ly - round(18 * dscale)),
+                              "Right", font=font, fill=_AXIS, anchor="ma")
+                if cursor_info:
+                    for off, val in ((100, cursor_info["columns"][si]["left"]),
+                                     (128, cursor_info["columns"][si]["right"])):
+                        draw.text((round(off * dscale), ly),
+                                  _fmt(val, _si_prefix(abs(val)), 0)
+                                  if float(val).is_integer() else
+                                  _fmt(val, _si_prefix(abs(val)), 3),
+                                  font=font, fill=s["color"], anchor="ma")
+            if cursor_info:
+                col_x = _col_x(3)
+                for hx, h in zip(col_x, ("Left", "Right", "Delta")):
+                    draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
+                for hx, v in zip(col_x, (cx_left, cx_right, cx_right - cx_left)):
+                    draw.text((hx, fy), _fmt(v, _si_prefix(abs(v)), 3), font=font,
+                              fill=_AXIS, anchor="ra")
+            _xu = table["units"][0] if table.get("units") else ""
+            draw.text((x0, hdr_y),
+                      f"{table['columns'][0]} {_xu}" if _xu.startswith("(")
+                      else (f"{table['columns'][0]} ({_xu})" if _xu
+                            else table["columns"][0]),
+                      font=font, fill=_AXIS, anchor="la")
+        else:
+            if cursor_info:
+                col_x = _col_x(4)
+                for hx, h in zip(col_x, ("Left", "Right", "Delta", "Slope")):
+                    draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
+            for ri, s in enumerate(gs):
+                _legend_entry(draw, x0, fy + ri * row_h, s, _letter(s), font)
+                if cursor_info:
+                    row = cursor_info["columns"][ri]
+                    for hx, v in zip(col_x, (row["left"], row["right"],
+                                             row["delta"], row["slope"])):
+                        if v is None:
+                            continue
+                        draw.text((hx, fy + ri * row_h),
+                                  _fmt(v, _si_prefix(abs(v)), 3),
+                                  font=font, fill=s["color"], anchor="ra")
+            ty = fy + len(gs) * row_h
+            x_unit = table["units"][0] if table.get("units") else ""
+            _tlabel = (f"{table['columns'][0]} {x_unit}" if x_unit.startswith("(")
+                       else (f"{table['columns'][0]} ({x_unit})" if x_unit
+                             else table["columns"][0]))
+            if cursor_info:
+                draw.text((x0, ty), _tlabel, font=font, fill=_AXIS, anchor="la")
+                for hx, v in zip(col_x, (cx_left, cx_right, cx_right - cx_left, 1.0)):
+                    draw.text((hx, ty),
+                              _fmt(v, _si_prefix(abs(v)), 3) if v != 1.0 else "1.000",
+                              font=font, fill=_AXIS, anchor="ra")
+            else:
+                draw.text((width / 2, ty), _tlabel, font=font, fill=_AXIS,
+                          anchor="ma")
+        return y1 + ge["footer_h"], cursor_info
+
+    y_cursor = top0
+    first_cursor_info = None
+    for gi, (g, ge) in enumerate(zip(groups, geos)):
+        y_cursor, ci = _draw_group(g, ge, y_cursor, gi == 0)
+        if gi == 0:
+            first_cursor_info = ci
 
     _draw_tabs(draw, width, height - round(50 * scale), title,
                "Transient Analysis" if table["columns"][0].upper() == "T"
@@ -632,10 +736,12 @@ def render_waveform(table: dict, *, title: str | None = None,
     img.save(buf, format="PNG")
     return buf.getvalue(), {
         "columns": [s["name"] for s in series],
-        "digital": digital,
-        "x_range": [xmin, xmax],
-        "y_range": None if digital else [yhi, ylo],
+        "digital": all(ge["digital"] for ge in geos),
+        "x_range": [geos[0]["xmin"], geos[0]["xmax"]],
+        "y_range": None if geos[0]["digital"] else [geos[0]["yhi"], geos[0]["ylo"]],
         "markers": marker_info,
-        "cursors": cursor_info,
+        "cursors": first_cursor_info,
+        "groups": [{"page": g["page"], "columns": [s["name"] for s in g["series"]]}
+                   for g in groups],
         "size": [width, height],
     }
