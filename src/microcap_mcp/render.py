@@ -526,6 +526,7 @@ def render_schematic(text: str, *, scale: int = 2,
     ordered_connector: list[bool] = []
     ordered_macro: list[bool] = []
     ordered_analog: list[bool] = []
+    ordered_def: list[str] = []
     macro_pin_positions: set[tuple[int, int]] = set()
     for comp in circuit["components"]:
         try:
@@ -543,6 +544,7 @@ def render_schematic(text: str, *, scale: int = 2,
                 ordered_flags.append(flag)
                 ordered_connector.append(meta[0] in {"Tie", "Jumper", "Short"})
                 ordered_macro.append(meta[0] == "Macro")
+                ordered_def.append(meta[0])
                 # Pin domain: flag 'a' = analog pin, 'd'/'i'/'o'/'r'
                 # = digital; no flag falls back to the definition,
                 # except converters: ADC "In" is analog, DAC "Out"
@@ -562,6 +564,7 @@ def render_schematic(text: str, *, scale: int = 2,
             ordered_connector.append(False)
             ordered_macro.append(False)
             ordered_analog.append(True)
+            ordered_def.append("")
 
     # [Circuit] Show Nodes=False hides node numbers in the GUI.
     circuit_show_nodes = True
@@ -580,6 +583,11 @@ def render_schematic(text: str, *, scale: int = 2,
                 if net.get("predicted_node") is None or not net["pins"] \
                         or net.get("ground"):
                     continue  # GUI shows no node circle for ground (0)
+                # Pins on other GUI pages (Page>=1, e.g. Power
+                # Supplies) consume node numbers but show no marker
+                # on the main page (lab_2/circuit1-2: stray 5/6).
+                if all((p.get("page") or 0) >= 1 for p in net["pins"]):
+                    continue
                 pin_set = {tuple(p["xy"]) for p in net["pins"]}
                 idxs = [i for i, p in enumerate(ordered_pins) if p in pin_set]
                 # The GUI puts one marker per pin domain on the
@@ -587,8 +595,11 @@ def render_schematic(text: str, *, scale: int = 2,
                 # connector pins (circuit_rotations_connectors:
                 # box 3 sits on the diode, not the Short pin).
                 # A digital pin on a mixed net gets a conversion
-                # suffix (circuit_pla_pindelay_add2: 3$DTOA on the
-                # PLAND output, 6$ATOD on the Buffer input).
+                # suffix only when the analog pin is on a Macro /
+                # converter (circuit_pla_pindelay_add2: 3$DTOA on
+                # the PLAND output into an analog Macro).  A passive
+                # analog pin (resistor pullup in lab_3/circuit2)
+                # shows only the plain analog marker in the GUI.
                 non_conn = [i for i in idxs if not ordered_connector[i]] or idxs
                 first_analog = next((i for i in non_conn if ordered_analog[i]),
                                     None)
@@ -602,7 +613,9 @@ def render_schematic(text: str, *, scale: int = 2,
                     if first_analog is not None:
                         markers_here.append((str(net["predicted_node"]),
                                              ordered_pins[first_analog]))
-                    if first_digital is not None:
+                    if first_digital is not None and (
+                            first_analog is None
+                            or ordered_def[first_analog] in {"Macro", "ADC", "DAC"}):
                         label = str(net["predicted_node"])
                         if first_analog is not None:
                             is_out = ordered_flags[first_digital] == "o" \
@@ -623,8 +636,8 @@ def render_schematic(text: str, *, scale: int = 2,
             # (e.g. every floating flip-flop power pin), placed at
             # the pin itself.
             for pin in nets.get("unconnected_pins", []):
-                if pin.get("predicted_node") is None:
-                    continue
+                if pin.get("predicted_node") is None or (pin.get("page") or 0) >= 1:
+                    continue  # other GUI pages show no marker here
                 pos = tuple(pin["xy"])
                 if pos in seen_pos:
                     continue

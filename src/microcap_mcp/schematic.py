@@ -1360,9 +1360,13 @@ def compute_nets(parsed: dict) -> dict:
         for pin_name, x, y in entries:
             pos = pin_position(px, rot, (x, y))
             comp_positions.append(pos)
+            try:
+                page = int(comp.get("page")) if comp.get("page") not in (None, "") else None
+            except (TypeError, ValueError):
+                page = None
             pin_by_coord.setdefault(pos, []).append(
                 {"part": part, "name": comp.get("name"), "pin": pin_name,
-                 "xy": list(pos), "connector": is_connector})
+                 "xy": list(pos), "connector": is_connector, "page": page})
         # A Jumper is a piece of wire: its two pins are one net even
         # though no wire joins them (GUI: V1 -> Jumper -> R1 is node
         # 1).  Short diagonal pins stay separate nets (GUI shows a

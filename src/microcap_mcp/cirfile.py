@@ -59,7 +59,7 @@ def parse_cir(text: str) -> dict:
         name, lines = sections[i]
         kv = _kv(lines)
         if name == "Comp":
-            comp: dict = {"name": kv.get("Name"), "px": kv.get("Px"), "grid": kv.get("Grid"), "rot": kv.get("Rot")}
+            comp: dict = {"name": kv.get("Name"), "px": kv.get("Px"), "grid": kv.get("Grid"), "rot": kv.get("Rot"), "page": kv.get("Page")}
             attrs: list[dict] = {}
             j = i + 1
             while j < len(sections) and sections[j][0] == "Attr":

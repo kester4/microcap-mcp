@@ -211,6 +211,85 @@ Pxs=272,200,400,200
     assert ("2", (400, 200)) in info["node_markers"]
 
 
+def test_mixed_net_passive_analog_pin_has_no_conversion_marker():
+    # Digital output -> passive resistor (lab_3/circuit2 pullup):
+    # GUI shows only the plain analog marker, no $DTOA on the
+    # digital pin.
+    cir = """[Main]
+Version=12.00
+
+[shapedef]
+Name=PLAND33
+Line=0,0,72,0
+
+[shapedef]
+Name=Resistor
+Line=0,0,48,0
+
+[compdef]
+Name=PLAND33
+Shape=PLAND33
+Definition=PLAND
+PinCnt=2
+Pin="In0",0,0
+Pin="Out0",9,0
+
+[compdef]
+Name=Resistor
+Shape=Resistor
+Definition=Resistor
+PinCnt=2
+Pin="Plus",0,0
+Pin="Minus",6,0
+
+[Circuit]
+
+[Comp]
+Name=PLAND33
+Px=200,200
+
+[Attr]
+ON=0,0,PART
+V=U1
+
+[Comp]
+Name=Resistor
+Px=400,200
+
+[Attr]
+ON=0,0,PART
+V=R1
+
+[Wire]
+Pxs=272,200,400,200
+"""
+    _data, info = render_schematic(cir)
+    assert info["warnings"] == []
+    assert ("2", (400, 200)) in info["node_markers"]
+    assert all("$" not in label for label, _pos in info["node_markers"])
+
+
+def test_page3_unconnected_pin_gets_no_node_marker():
+    # An unconnected Page=3 component consumes a node number but
+    # shows no marker on the main page (lab_2/circuit1 stray 5/6).
+    cir = CIR.replace("""[Wire]
+Pxs=200,248,200,300""", """[Comp]
+Name=Resistor
+Px=400,200
+Page=3
+
+[Attr]
+ON=0,0,PART
+V=R9
+
+[Wire]
+Pxs=200,248,200,300""")
+    _data, info = render_schematic(cir)
+    assert info["components"] == 2
+    assert info["warnings"] == []
+    assert all(pos[0] < 400 for _label, pos in info["node_markers"])
+
+
 def test_show_nodes_false_hides_node_numbers():
     # [Circuit] Show Nodes=False: GUI shows no node-number boxes.
     from io import BytesIO
