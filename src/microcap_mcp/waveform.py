@@ -353,11 +353,9 @@ def render_waveform(table: dict, *, title: str | None = None,
         if y_range is None:
             ys = [p[1] for s in series for p in s["points"]]
             lo, hi = min(ys), max(ys)
-            pad = (hi - lo) * 0.1 if hi > lo else max(abs(hi), 1.0) * 0.1
-            lo, hi = lo - pad, hi + pad
             step = _nice_step(hi - lo, 5)
             lo = math.floor(lo / step) * step
-            hi = lo + 5 * step  # GUI: 5 intervals, 6 ticks
+            hi = lo + 5 * step  # GUI Auto: 5 intervals, 6 ticks
             y_range = (hi, lo)
         yhi, ylo = y_range
         if yhi <= ylo:
@@ -573,8 +571,9 @@ def render_waveform(table: dict, *, title: str | None = None,
         # Footer: Left / Right / Delta of the x coordinate only.
         headers = ("Left", "Right", "Delta")
         col_x = _col_x(3)
-        for hx, h in zip(col_x, headers):
-            draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
+        if cursor_info:
+            for hx, h in zip(col_x, headers):
+                draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
         _xu = table["units"][0] if table.get("units") else ""
         draw.text((x0, hdr_y),
                   f"{table['columns'][0]} {_xu}" if _xu.startswith("(")
@@ -589,8 +588,9 @@ def render_waveform(table: dict, *, title: str | None = None,
     else:
         headers = ("Left", "Right", "Delta", "Slope")
         col_x = _col_x(4)
-        for hx, h in zip(col_x, headers):
-            draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
+        if cursor_info:
+            for hx, h in zip(col_x, headers):
+                draw.text((hx, hdr_y), h, font=font, fill=_AXIS, anchor="ra")
         for ri, s in enumerate(series):
             letter = ""
             if left_col is s and right_col is s:
@@ -607,19 +607,22 @@ def render_waveform(table: dict, *, title: str | None = None,
                     if v is None:
                         continue
                     draw.text((hx, fy + ri * row_h),
-                              _fmt(v, _si_prefix(abs(v)) if abs(v) >= 1e-3 else "", 3),
+                              _fmt(v, _si_prefix(abs(v)), 3),
                               font=font, fill=s["color"], anchor="ra")
         ty = fy + len(series) * row_h
         x_unit = table["units"][0] if table.get("units") else ""
-        draw.text((x0, ty),
-                  f"{table['columns'][0]} {x_unit}" if x_unit.startswith("(")
-                  else (f"{table['columns'][0]} ({x_unit})" if x_unit
-                        else table["columns"][0]),
-                  font=font, fill=_AXIS, anchor="la")
+        _tlabel = (f"{table['columns'][0]} {x_unit}" if x_unit.startswith("(")
+                   else (f"{table['columns'][0]} ({x_unit})" if x_unit
+                         else table["columns"][0]))
         if cursor_info:
+            draw.text((x0, ty), _tlabel, font=font, fill=_AXIS, anchor="la")
             for hx, v in zip(col_x, (cx_left, cx_right, cx_right - cx_left, 1.0)):
                 draw.text((hx, ty), _fmt(v, x_prefix, 3) if v != 1.0 else "1.000",
                           font=font, fill=_AXIS, anchor="ra")
+        else:
+            # No cursors: GUI centres the x-axis label under the plot.
+            draw.text((width / 2, ty), _tlabel, font=font, fill=_AXIS,
+                      anchor="ma")
 
     _draw_tabs(draw, width, height - round(50 * scale), title,
                "Transient Analysis" if table["columns"][0].upper() == "T"
