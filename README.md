@@ -8,7 +8,7 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 
 <table>
 <tr>
-<td align="center" valign="middle"><img src="docs/gallery/schematic_dynamic_dc.png" width="100%"></td>
+<td align="center" valign="middle"><img src="docs/gallery/waveform_bridge_rect.png" width="100%"></td>
 <td align="center" valign="middle"><img src="docs/gallery/schematic_meter.png" width="100%"></td>
 </tr>
 <tr>
@@ -17,7 +17,7 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 </tr>
 <tr>
 <td align="center" valign="middle"><img src="docs/gallery/waveform_ac.png" width="100%"></td>
-<td align="center" valign="middle"><img src="docs/gallery/waveform_bridge_rect.png" width="100%"></td>
+<td align="center" valign="middle"><img src="docs/gallery/schematic_dynamic_dc.png" width="100%"></td>
 </tr>
 </table>
 
