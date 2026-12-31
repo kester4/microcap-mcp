@@ -449,6 +449,67 @@ def _fmt_dyn(value) -> str:
     return f"{text}{_SI[prefix_exp]}"
 
 
+_SEG_MAP = {
+    "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc",
+    "5": "afgcd", "6": "afgedc", "7": "abc", "8": "abcdefg",
+    "9": "abcdfg", "-": "g", " ": "",
+}
+
+
+def _draw_seven_seg(draw, S, disp, value: str, scale: int) -> None:
+    """Seven-segment digits on the Animated Meter display.
+
+    GUI screenshots show real seven-segment digits (``1`` is just
+    the two right segments, gaps at the joints), not a text font.
+    *disp* is the black display rect in schematic units; digit
+    cells are 20x36 units with 8-unit gaps, thickness 4.
+    """
+    w, h, gap, t, dot_w = 20.0, 36.0, 8.0, 4.0, 5.0
+
+    def width_of(ch: str) -> float:
+        return dot_w if ch == "." else w
+
+    total = sum(width_of(c) for c in value) + gap * max(0, len(value) - 1)
+    # Fit long values (e.g. "10.00" = 117 units) into the display.
+    fit = min(1.0, (disp[2] - disp[0] - 6) / total if total else 1.0,
+              (disp[3] - disp[1] - 8) / h)
+    w, h, gap, t, dot_w = w * fit, h * fit, gap * fit, t * fit, dot_w * fit
+    total = sum(width_of(c) for c in value) + gap * max(0, len(value) - 1)
+    x = (disp[0] + disp[2]) / 2 - total / 2
+    y = (disp[1] + disp[3]) / 2 - h / 2
+
+    def hseg(x0: float, y0: float) -> None:
+        draw.polygon([S((x0 + t / 2, y0)), S((x0 + w - t / 2, y0)),
+                      S((x0 + w, y0 + t / 2)), S((x0 + w - t / 2, y0 + t)),
+                      S((x0 + t / 2, y0 + t)), S((x0, y0 + t / 2))],
+                     fill=(255, 0, 0))
+
+    for ch in value:
+        if ch == ".":
+            draw.ellipse([S((x, y + h - t)), S((x + dot_w, y + h))],
+                         fill=(255, 0, 0))
+            x += width_of(ch) + gap
+            continue
+        segs = _SEG_MAP.get(ch, "")
+        if "a" in segs:
+            hseg(x, y)
+        if "g" in segs:
+            hseg(x, y + h / 2 - t / 2)
+        if "d" in segs:
+            hseg(x, y + h - t)
+        # Vertical segments, top and bottom halves.
+        for name, vx, vy in (("f", x, y), ("b", x + w - t, y),
+                             ("e", x, y + h / 2), ("c", x + w - t, y + h / 2)):
+            if name in segs:
+                draw.polygon([S((vx, vy + t / 2)), S((vx + t / 2, vy)),
+                              S((vx + t, vy + t / 2)),
+                              S((vx + t, vy + h / 2 - t / 2)),
+                              S((vx + t / 2, vy + h / 2)),
+                              S((vx, vy + h / 2 - t / 2))],
+                             fill=(255, 0, 0))
+        x += width_of(ch) + gap
+
+
 def render_schematic(text: str, *, scale: int = 2,
                      labels: list[dict] | None = None,
                      show_nodes: bool = True,
@@ -547,18 +608,28 @@ def render_schematic(text: str, *, scale: int = 2,
             for op in _expand_shape(shapes[shape_name], shapes,
                                     lambda p, rot=rot: ROT_TRANSFORMS[rot % 8](p[0], p[1]),
                                     set()):
-                if op[0] == "current":
+                if op[0] == "current" and shape_name != "Animated Meter":
                     continue  # not visible in GUI screenshots
+                # The Animated Meter's Current primitive IS visible:
+                # a blue arrow into the Plus pin.
                 if op[0] == "text":
                     texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]),
                                   comp_color, op[3] if len(op) > 3 else 12,
                                   op[4] if len(op) > 4 else 0))
                 elif op[0] == "meter":
                     part = attr_map.get("PART", "")
+                    _meta_def = compdef_meta.get(comp.get("name") or "")
+                    _pins = {}
+                    if _meta_def:
+                        from .schematic import pin_position as _pp
+                        for _n, _x, _y, _l, _f in _meta_def[1]:
+                            _pins[_n] = _pp(px, rot, (_x, _y))
                     meta = {"part": part,
                             "digital": attr_map.get("ANALOG OR DIGITAL", ""),
                             "unit": attr_map.get("AMPS OR VOLTS", ""),
-                            "value": str((meter_values or {}).get(part, ""))}
+                            "value": str((meter_values or {}).get(part, "")),
+                            "plus": _pins.get("Plus"),
+                            "minus": _pins.get("Minus")}
                     shifted = _shift_op(op, px)
                     ops.append(((shifted[0], shifted[1], shifted[2], shifted[3], meta),
                                 comp_color))
@@ -913,38 +984,45 @@ def render_schematic(text: str, *, scale: int = 2,
         elif op[0] == "rect":
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
         elif op[0] == "meter":
-            # Static Animated Meter body (GUI screenshot, e.g.
-            # past4 lab_1/circuit1-1): grey box, black display inset,
-            # red digits (only when a value is supplied), unit letter
-            # and the Digital/Analog + Volts/Amps selectors, the
-            # attr-selected one bold.
+            # Static Animated Meter body, after the GUI screenshot
+            # (past4 lab_1/circuit1-1, cropped): grey box (FColor),
+            # white-framed black display with seven-segment red
+            # digits (only when a value is supplied), unit letter
+            # centred under the display, and the Digital/Analog +
+            # Volts/Amps selectors, the attr-selected one bold.
+            # The blue Current arrow and the "+" at the Plus pin are
+            # drawn by the caller / here, as in the GUI.
             x1, y1, x2, y2 = op[1]
             border = op[2] if len(op) > 2 else (0, 0, 0)
             fill = op[3] if len(op) > 3 else (228, 228, 228)
             meta = op[4] if len(op) > 4 else {}
             draw.rectangle([S((x1, y1)), S((x2, y2))], fill=fill, outline=border, width=lw)
-            disp = (x1 + 8, y1 + 10, x2 - 8, y1 + 62)
+            draw.rectangle([S((x1 + 4, y1 + 4)), S((x2 - 4, y1 + 66))],
+                           fill=(255, 255, 255), outline=border, width=max(1, scale))
+            disp = (x1 + 9, y1 + 9, x2 - 9, y1 + 61)
             draw.rectangle([S((disp[0], disp[1])), S((disp[2], disp[3]))], fill=(0, 0, 0))
             if meta.get("value"):
-                draw.text(S(((disp[0] + disp[2]) / 2, (disp[1] + disp[3]) / 2)),
-                          meta["value"], font=_font(max(11, round(22 * scale))),
-                          fill=(255, 0, 0), anchor="mm")
+                _draw_seven_seg(draw, S, disp, str(meta["value"]), scale)
             unit = (meta.get("unit") or "").lower()
             unit_letter = "V" if unit.startswith("volt") or unit == "v" else \
                 "A" if unit.startswith("amp") or unit == "a" else ""
             if unit_letter:
-                draw.text(S(((disp[0] + disp[2]) / 2, disp[3] + 6)), unit_letter,
-                          font=_font(max(11, round(11 * scale))), fill=(0, 0, 0),
+                draw.text(S(((disp[0] + disp[2]) / 2, disp[3] + 8)), unit_letter,
+                          font=_font(max(11, round(13 * scale))), fill=(0, 0, 0),
                           anchor="ma")
+            if meta.get("plus"):
+                draw.text(S((meta["plus"][0] - 2, meta["plus"][1] - 14)), "+",
+                          font=_font(max(11, round(11 * scale))), fill=(0, 0, 0),
+                          anchor="mm")
             sel_digital = (meta.get("digital") or "").lower().startswith("digital")
             sel_volts = unit.startswith("volt") or unit == "v"
             for label, selected, pos in (
-                    ("Digital", sel_digital, (x1 + 8, y2 - 30)),
-                    ("Analog", not sel_digital, (x1 + 8, y2 - 14)),
-                    ("Volts", sel_volts, (x2 - 40, y2 - 30)),
-                    ("Amps", not sel_volts, (x2 - 40, y2 - 14))):
+                    ("Digital", sel_digital, (x1 + 8, y2 - 32)),
+                    ("Analog", not sel_digital, (x1 + 8, y2 - 17)),
+                    ("Volts", sel_volts, (x2 - 42, y2 - 32)),
+                    ("Amps", not sel_volts, (x2 - 42, y2 - 17))):
                 draw.text(S(pos), label,
-                          font=_font(max(11, round(11 * scale)), style=2 if selected else 0),
+                          font=_font(max(11, round(13 * scale)), style=2 if selected else 0),
                           fill=(0, 0, 0))
     for x, y in junction_points:
         cx, cy = S((x, y))
