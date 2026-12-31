@@ -462,9 +462,11 @@ def _draw_seven_seg(draw, S, disp, value: str, scale: int) -> None:
     GUI screenshots show real seven-segment digits (``1`` is just
     the two right segments, gaps at the joints), not a text font.
     *disp* is the black display rect in schematic units; digit
-    cells are 20x36 units with 8-unit gaps, thickness 4.
+    cells are 16x38 units (measured on the GUI screenshot: digits
+    40 units tall, ~16 wide, filling the 41-unit-high display)
+    with 6-unit gaps, thickness 4.5.
     """
-    w, h, gap, t, dot_w = 20.0, 36.0, 8.0, 4.0, 5.0
+    w, h, gap, t, dot_w = 16.0, 38.0, 6.0, 4.5, 4.0
 
     def width_of(ch: str) -> float:
         return dot_w if ch == "." else w
@@ -997,9 +999,12 @@ def render_schematic(text: str, *, scale: int = 2,
             fill = op[3] if len(op) > 3 else (228, 228, 228)
             meta = op[4] if len(op) > 4 else {}
             draw.rectangle([S((x1, y1)), S((x2, y2))], fill=fill, outline=border, width=lw)
-            draw.rectangle([S((x1 + 4, y1 + 4)), S((x2 - 4, y1 + 66))],
+            # Measured on the GUI screenshot (zoom 1.75): display
+            # black rect 9..50 units below the box top, white frame
+            # 4..55, grey lower area 55..112 for V + selectors.
+            draw.rectangle([S((x1 + 5, y1 + 4)), S((x2 - 5, y1 + 55))],
                            fill=(255, 255, 255), outline=border, width=max(1, scale))
-            disp = (x1 + 9, y1 + 9, x2 - 9, y1 + 61)
+            disp = (x1 + 10, y1 + 9, x2 - 10, y1 + 50)
             draw.rectangle([S((disp[0], disp[1])), S((disp[2], disp[3]))], fill=(0, 0, 0))
             if meta.get("value"):
                 _draw_seven_seg(draw, S, disp, str(meta["value"]), scale)
@@ -1007,7 +1012,7 @@ def render_schematic(text: str, *, scale: int = 2,
             unit_letter = "V" if unit.startswith("volt") or unit == "v" else \
                 "A" if unit.startswith("amp") or unit == "a" else ""
             if unit_letter:
-                draw.text(S(((disp[0] + disp[2]) / 2, disp[3] + 8)), unit_letter,
+                draw.text(S(((disp[0] + disp[2]) / 2, y1 + 72)), unit_letter,
                           font=_font(max(11, round(13 * scale))), fill=(0, 0, 0),
                           anchor="ma")
             if meta.get("plus"):
@@ -1017,10 +1022,10 @@ def render_schematic(text: str, *, scale: int = 2,
             sel_digital = (meta.get("digital") or "").lower().startswith("digital")
             sel_volts = unit.startswith("volt") or unit == "v"
             for label, selected, pos in (
-                    ("Digital", sel_digital, (x1 + 8, y2 - 32)),
-                    ("Analog", not sel_digital, (x1 + 8, y2 - 17)),
-                    ("Volts", sel_volts, (x2 - 42, y2 - 32)),
-                    ("Amps", not sel_volts, (x2 - 42, y2 - 17))):
+                    ("Digital", sel_digital, (x1 + 8, y2 - 35)),
+                    ("Analog", not sel_digital, (x1 + 8, y2 - 19)),
+                    ("Volts", sel_volts, (x2 - 42, y2 - 35)),
+                    ("Amps", not sel_volts, (x2 - 42, y2 - 19))):
                 draw.text(S(pos), label,
                           font=_font(max(11, round(13 * scale)), style=2 if selected else 0),
                           fill=(0, 0, 0))
