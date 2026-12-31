@@ -4,13 +4,16 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 запуск анализов через batch-режим (`mc12 @batch.bat`), чтение
 численных результатов.
 
+Все картинки ниже — рендер кодом сервера (`microcap_render_schematic` /
+`microcap_render_waveform`), а не скриншоты GUI.
+
 <table>
 <tr>
 <td><img src="docs/gallery/schematic_dynamic_dc.png" width="100%"></td>
 <td><img src="docs/gallery/schematic_meter.png" width="100%"></td>
 </tr>
 <tr>
-<td><img src="docs/gallery/waveform_digital_dec.png" width="100%"></td>
+<td><img src="docs/gallery/waveform_rlc.png" width="100%"></td>
 <td><img src="docs/gallery/waveform_transient.png" width="100%"></td>
 </tr>
 <tr>
