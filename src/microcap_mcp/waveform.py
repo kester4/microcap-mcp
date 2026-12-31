@@ -866,13 +866,18 @@ def render_waveform(table: dict, *, title: str | None = None,
                     draw.text((round(128 * dscale), ly - round(18 * dscale)),
                               "Right", font=font, fill=_AXIS, anchor="ma")
                 if cursor_info:
-                    for off, val in ((100, cursor_info["columns"][si]["left"]),
-                                     (128, cursor_info["columns"][si]["right"])):
-                        draw.text((round(off * dscale), ly),
-                                  _fmt(val, _si_prefix(abs(val)), 0)
-                                  if float(val).is_integer() else
-                                  _fmt(val, _si_prefix(abs(val)), 3),
-                                  font=font, fill=s["color"], anchor="ma")
+                    # Look up by name: a series whose cursor value is
+                    # unavailable (e.g. 'NA' at the first row) is
+                    # absent from cursor_info["columns"].
+                    row = next((c for c in cursor_info["columns"]
+                                if c["column"] == s["name"]), None)
+                    if row:
+                        for off, val in ((100, row["left"]), (128, row["right"])):
+                            draw.text((round(off * dscale), ly),
+                                      _fmt(val, _si_prefix(abs(val)), 0)
+                                      if float(val).is_integer() else
+                                      _fmt(val, _si_prefix(abs(val)), 3),
+                                      font=font, fill=s["color"], anchor="ma")
             if cursor_info:
                 col_x = _col_x(3)
                 for hx, h in zip(col_x, ("Left", "Right", "Delta")):
@@ -894,14 +899,20 @@ def render_waveform(table: dict, *, title: str | None = None,
             for ri, s in enumerate(gs):
                 _legend_entry(draw, x0, fy + ri * row_h, s, _letter(s), font)
                 if cursor_info:
-                    row = cursor_info["columns"][ri]
-                    for hx, v in zip(col_x, (row["left"], row["right"],
-                                             row["delta"], row["slope"])):
-                        if v is None:
-                            continue
-                        draw.text((hx, fy + ri * row_h),
-                                  _fmt(v, _si_prefix(abs(v)), 3),
-                                  font=font, fill=s["color"], anchor="ra")
+                    # Look up by name, not position: a series whose
+                    # cursor value is unavailable (e.g. 'NA' at the
+                    # first row, cursor x outside its numeric range)
+                    # is absent from cursor_info["columns"].
+                    row = next((c for c in cursor_info["columns"]
+                                if c["column"] == s["name"]), None)
+                    if row:
+                        for hx, v in zip(col_x, (row["left"], row["right"],
+                                                 row["delta"], row["slope"])):
+                            if v is None:
+                                continue
+                            draw.text((hx, fy + ri * row_h),
+                                      _fmt(v, _si_prefix(abs(v)), 3),
+                                      font=font, fill=s["color"], anchor="ra")
             ty = fy + len(gs) * row_h
             x_unit = table["units"][0] if table.get("units") else ""
             _tlabel = (f"{table['columns'][0]} {x_unit}" if x_unit.startswith("(")

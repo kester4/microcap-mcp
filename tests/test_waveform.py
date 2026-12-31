@@ -277,6 +277,21 @@ def test_render_log_single_peak_cursors_on_peak():
     assert info["cursors"]["left_x"] == info["cursors"]["right_x"] == 10.0 ** 1.0
 
 
+def test_render_na_first_row_no_crash():
+    # AC tables start PH(...) with 'NA' (undefined phase at F=1).
+    # peak_valley cursors land on x=1, outside PH's numeric range;
+    # the footer must skip that series instead of IndexError.
+    rows = [[1.0, 1.0, 17.0, "NA"], [1.017, 1.0, 17.0, 180.0],
+            [1.1, 1.0, 16.0, 175.0], [1.5, 1.0, 10.0, 120.0],
+            [2.0, 1.0, 1.0, 0.0]]
+    table = {"columns": ["F", "V(IN)", "V(OUT)", "PH(V(OUT))"],
+             "units": ["(Hz)", "(V)", "(V)", "(Degrees)"], "rows": rows}
+    data, info = waveform.render_waveform(table, log_x=True)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert info["cursors"] is not None
+    assert [c["column"] for c in info["cursors"]["columns"]] == ["V(IN)", "V(OUT)"]
+
+
 def test_render_missing_table_rejected():
     with pytest.raises(ValueError):
         waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
