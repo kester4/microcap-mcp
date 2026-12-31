@@ -16,7 +16,7 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 <td><img src="docs/gallery/waveform_transient.png" width="100%"></td>
 </tr>
 <tr>
-<td><img src="docs/gallery/waveform_ac_log.png" width="100%"></td>
+<td><img src="docs/gallery/waveform_ac.png" width="100%"></td>
 <td><img src="docs/gallery/waveform_bridge.png" width="100%"></td>
 </tr>
 </table>
