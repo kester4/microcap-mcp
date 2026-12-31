@@ -6,6 +6,8 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 
 Все картинки ниже -- рендер кодом сервера, а не скриншоты GUI.
 
+## Галерея
+
 <table>
 <tr>
 <td align="center" valign="middle"><img src="docs/gallery/schematic_meter.png" width="100%"></td>
