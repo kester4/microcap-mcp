@@ -622,7 +622,7 @@ def microcap_render_waveform(
     path: str,
     cir_path: str | None = None,
     columns: list[str] | None = None,
-    markers: str = "none",
+    markers: str = "peak_valley",
     prominence: float = 0.0,
     cursors_pair: list[float] | None = None,
     left_column: str | None = None,
@@ -639,8 +639,10 @@ def microcap_render_waveform(
     column and a legend footer.  Pass *cir_path* to take curve order,
     colours, visibility (``Enable=Hide``), XRng/YRng from the .cir
     ``[WaveForm]`` definitions.  All-``d(n)`` (0/1) tables get one
-    lane per signal, like the GUI.  ``markers``: "none" | "high_low" |
-    "peak_valley" (global High/Low plus local peaks/valleys).
+    lane per signal, like the GUI.  ``markers`` (default
+    "peak_valley"): "none" | "high_low" | "peak_valley" — Left/Right
+    cursors on the first peaks of the first two curves, with yellow
+    tags and a Left/Right/Delta/Slope footer, as in the protocols.
     ``cursors_pair`` = [Left x, Right x] draws dashed cursor lines,
     yellow tags and a Left/Right/Delta/Slope footer.  ``y_range`` is
     [ymax, ymin] as in .cir YRng.  Requires a .PRINT table, i.e. a
@@ -684,7 +686,7 @@ def microcap_run_transient_plot(
     print_expressions: list[str] | None = None,
     tstep: str | None = None,
     nof: str | None = None,
-    markers: str = "none",
+    markers: str = "peak_valley",
     prominence: float = 0.0,
     cursors_pair: list[float] | None = None,
     left_column: str | None = None,
@@ -697,8 +699,9 @@ def microcap_run_transient_plot(
 
     For .ckt files the .TRAN/.PRINT directives are rewritten (as in
     microcap_run_transient) and the resulting .TNO table is drawn
-    with microcap_render_waveform — plain, or with Peak/Valley
-    markers and/or a Left/Right cursor pair.  For .cir files the
+    with microcap_render_waveform — by default with Peak/Valley
+    markers (yellow tags, Left/Right/Delta/Slope footer), or with an
+    explicit Left/Right cursor pair.  For .cir files the
     batch run writes no waveform table, so the batch ``/IA`` plot
     image is returned as ``plot`` (source "batch"); it has no left
     legend / Left-Right cursor readouts, unlike a GUI Scope

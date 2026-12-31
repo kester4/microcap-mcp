@@ -360,7 +360,7 @@ def render_waveform(table: dict, *, title: str | None = None,
                     defs: list[dict] | None = None,
                     x_max: float | None = None,
                     y_range: tuple[float, float] | None = None,
-                    markers: str = "none",
+                    markers: str = "peak_valley",
                     prominence: float = 0.0,
                     cursors_pair: tuple[float, float] | None = None,
                     left_column: str | None = None,
@@ -376,14 +376,19 @@ def render_waveform(table: dict, *, title: str | None = None,
     and ``Range Grid X/Y`` from the first def of a group set the
     ranges and tick steps; otherwise GUI Auto scaling is used.
     Digital ``d(n)`` signals get fixed-height lanes; ``dec(...)``
-    columns get diamond lanes with the value printed.  ``markers``:
-    "none" | "high_low" | "peak_valley" (cursor placement on
-    extrema).  ``cursors_pair`` is (Left x, Right x);
+    columns get diamond lanes with the value printed.  ``markers``
+    (default ``peak_valley``): "none" | "high_low" | "peak_valley".
+    With ``peak_valley`` the Left cursor sits on the last (steady
+    state) peak of the first curve of each plot and the Right cursor
+    on the last peak of the second curve (last valley for a
+    single-curve plot), so the yellow tags and the
+    Left/Right/Delta/Slope footer are always present, as in the
+    protocols.  ``cursors_pair`` is (Left x, Right x);
     ``left_column``/``right_column`` pick the attached curve per
-    plot (default: first series of the plot).  ``cursor_mode``
-    ("peak", "valley", "high", "low") places the Left cursor on the
-    first such extremum of the first column and the Right cursor on
-    the next one, like the Scope toolbar Peak/Valley buttons.
+    plot (default: first / second series of the plot).
+    ``cursor_mode`` ("peak", "valley", "high", "low") places the Left
+    cursor on the first such extremum of the left column and the
+    Right cursor on the next one, like the Scope toolbar buttons.
     """
     if markers not in ("none", "high_low", "peak_valley"):
         raise ValueError("markers must be 'none', 'high_low' or 'peak_valley'")
@@ -407,43 +412,12 @@ def render_waveform(table: dict, *, title: str | None = None,
                 "series": [s],
             })
 
-    # Resolve cursors (explicit pair, cursor_mode, or markers).
-    first = series[0]
-    if cursors_pair is None and cursor_mode is None and markers != "none":
-        try:
-            if markers == "high_low":
-                ext = cursors.global_extrema(table, first["col"])
-                cursors_pair = (ext["high"]["x"], ext["low"]["x"])
-            else:
-                peaks = cursors.local_extrema(table, first["col"], "peak",
-                                              prominence=prominence)
-                valleys = cursors.local_extrema(table, first["col"], "valley",
-                                                prominence=prominence)
-                if peaks and valleys:
-                    cursors_pair = (peaks[0]["x"], valleys[0]["x"])
-                elif peaks:
-                    cursors_pair = (peaks[0]["x"], peaks[0]["x"])
-                elif valleys:
-                    cursors_pair = (valleys[0]["x"], valleys[0]["x"])
-        except (ValueError, IndexError):
-            cursors_pair = None
-    if cursors_pair is None and cursor_mode:
-        try:
-            if cursor_mode in ("peak", "valley"):
-                hits = cursors.local_extrema(
-                    table, first["col"], cursor_mode, prominence=prominence)
-            elif cursor_mode == "high":
-                hits = [cursors.global_extrema(table, first["col"])["high"]]
-            else:
-                hits = [cursors.global_extrema(table, first["col"])["low"]]
-            if hits:
-                cursors_pair = (hits[0]["x"],
-                                hits[1]["x"] if len(hits) > 1 else hits[0]["x"])
-        except (ValueError, IndexError):
-            cursors_pair = None
-
-    # Peak/Valley extrema are reported in info (and drive the cursor
-    # placement above); the GUI draws no circles or labels for them.
+    # Cursor placement is resolved per plot group inside _draw_group:
+    # markers-derived cursors belong to that group's curves (Left on
+    # the first curve's peak, Right on the second curve's peak), not
+    # to the globally first series.
+    # Peak/Valley extrema are reported in info; the GUI draws no
+    # circles or labels for them, only the cursor tags.
     marker_info: list[dict] = []
     if markers != "none":
         for s in series:
@@ -619,8 +593,70 @@ def render_waveform(table: dict, *, title: str | None = None,
         draw.rectangle([x0, y0, x1, y1], outline=_BORDER, width=1)
 
         by_name = {s["name"]: s for s in gs}
-        left_col = by_name.get(left_column or gs[0]["name"], gs[0])
-        right_col = by_name.get(right_column or gs[0]["name"], gs[0])
+        left_col = by_name.get(left_column, gs[0]) if left_column else gs[0]
+        if right_column:
+            right_col = by_name.get(right_column, gs[0])
+        elif markers == "peak_valley" and len(gs) >= 2:
+            right_col = gs[1]
+        else:
+            right_col = left_col
+
+        # Resolve this plot's cursor pair: explicit pair, cursor_mode,
+        # or markers on this group's curves.
+        pair = cursors_pair
+        if pair is None and cursor_mode:
+            try:
+                if cursor_mode in ("peak", "valley"):
+                    hits = cursors.local_extrema(
+                        table, left_col["col"], cursor_mode,
+                        prominence=prominence)
+                elif cursor_mode == "high":
+                    hits = [cursors.global_extrema(table, left_col["col"])["high"]]
+                else:
+                    hits = [cursors.global_extrema(table, left_col["col"])["low"]]
+                if hits:
+                    pair = (hits[0]["x"],
+                            hits[1]["x"] if len(hits) > 1 else hits[0]["x"])
+            except (ValueError, IndexError):
+                pair = None
+        elif pair is None and markers != "none":
+            def _last(kind: str, s):
+                # Last extremum: the steady-state period, not the
+                # startup transient (reference screenshots place the
+                # cursors on the last period's peaks).
+                try:
+                    hits = cursors.local_extrema(table, s["col"], kind,
+                                                 prominence=prominence)
+                except (ValueError, IndexError):
+                    return None
+                return hits[-1]["x"] if hits else None
+
+            def _global(want_high: bool, s):
+                try:
+                    return cursors.global_extrema(table, s["col"])[
+                        "high" if want_high else "low"]["x"]
+                except (ValueError, IndexError):
+                    return None
+
+            if markers == "high_low":
+                lx, rx = _global(True, left_col), _global(False, right_col)
+            else:  # peak_valley
+                lx = _last("peak", left_col)
+                if lx is None:
+                    lx = _global(True, left_col)
+                if lx is None:
+                    lx = _last("valley", left_col)
+                if right_col is left_col:
+                    rx = _last("valley", left_col)
+                    if rx is None:
+                        rx = lx
+                else:
+                    rx = _last("peak", right_col)
+                    if rx is None:
+                        rx = _last("valley", right_col)
+                    if rx is None:
+                        rx = _global(True, right_col)
+            pair = (lx, rx) if lx is not None and rx is not None else None
 
         def _hit(s, cx):
             """Cursor value: analog interpolates, digital snaps to the
@@ -631,8 +667,8 @@ def render_waveform(table: dict, *, title: str | None = None,
             return cursors.go_to_x(table, s["col"], cx)
 
         cursor_info = None
-        if cursors_pair:
-            cx_left, cx_right = cursors_pair
+        if pair:
+            cx_left, cx_right = pair
             for cx in (cx_left, cx_right):
                 _dashed_line(draw, (px(cx), y0), (px(cx), y1), _CURSOR, dash=8, gap=5)
             for cx, col in ((cx_left, left_col), (cx_right, right_col)):

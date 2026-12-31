@@ -63,8 +63,37 @@ def test_render_plain_analog():
     assert info["columns"] == ["V(IN)", "V(OUT)"]
     assert info["digital"] is False
     assert info["x_range"] == [0.0, 8e-4]
-    assert info["markers"] == []
     assert info["size"][0] == 1520
+    # Default markers="peak_valley": Left on the last peak of the
+    # first curve, Right on the last peak of the second curve, with
+    # yellow tags in the PNG (as in the protocol screenshots).
+    assert info["cursors"]["left_x"] == 5e-4
+    assert info["cursors"]["right_x"] == 2e-4
+    assert info["cursors"]["left_column"] == "V(IN)"
+    assert info["cursors"]["right_column"] == "V(OUT)"
+    assert {m["kind"] for m in info["markers"]} >= {"High", "Low", "Peak", "Valley"}
+    from io import BytesIO
+
+    from PIL import Image
+    img = Image.open(BytesIO(data)).convert("RGB")
+    assert sum(1 for p in img.getdata() if p == (255, 255, 0)) > 100
+
+
+def test_render_markers_none_has_no_cursors():
+    _, info = waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
+                                       markers="none")
+    assert info["markers"] == []
+    assert info["cursors"] is None
+
+
+def test_render_single_curve_peak_valley_cursors():
+    # One curve: Left on the last peak, Right on the last valley.
+    _, info = waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
+                                       columns=["V(IN)"])
+    assert info["cursors"]["left_x"] == 5e-4
+    assert info["cursors"]["right_x"] == 7e-4
+    assert info["cursors"]["left_column"] == "V(IN)"
+    assert info["cursors"]["right_column"] == "V(IN)"
 
 
 def test_render_peak_valley_markers():
