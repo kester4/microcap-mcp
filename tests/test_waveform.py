@@ -230,6 +230,18 @@ def test_render_dec_lane():
     assert info["digital"] is True
 
 
+def test_render_dec_lane_five_bit():
+    # 5-bit counter: dec reaches 16; repeated samples must still be
+    # one diamond lane, not an analog bar (sem5_lab5 K=17).
+    rows = [[i * 1e-9, float(i % 2), min(i // 20, 16)]
+            for i in range(400)]
+    table = {"columns": ["T", "d(1)", "dec(21,17,13,9,5)"],
+             "units": ["(Secs)", "(V)", "(V)"], "rows": rows}
+    data, info = waveform.render_waveform(table, width=1255)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert info["digital"] is True
+
+
 def test_render_digital_cursor_snaps_to_sample():
     # Cursors between samples: digital readouts snap to the nearest
     # data point (GUI shows 0/1, never an interpolated 0.5).

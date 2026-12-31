@@ -238,8 +238,10 @@ def _series_points(table: dict, col: int) -> list[tuple[float, float]]:
 def _is_digital_column(table: dict, col: int) -> bool:
     name = table["columns"][col]
     if re.match(r"^\s*dec\(", name, re.I):
+        # Any non-negative integer: a 4-bit counter tops out at 15,
+        # a 5-bit one at 16 (31 for 5 bits is the max in general).
         pts = _series_points(table, col)
-        return bool(pts) and all(float(y).is_integer() and 0 <= y <= 15
+        return bool(pts) and all(float(y).is_integer() and y >= 0
                                  for _, y in pts)
     if not re.match(r"^\s*d\(", name, re.I):
         return False
@@ -648,15 +650,28 @@ def render_waveform(table: dict, *, title: str | None = None,
         if digital:
             for si, s in enumerate(gs):
                 if s.get("dec"):
+                    # One diamond per constant-value run (from the
+                    # first sample of the run to the first sample of
+                    # the next), as in the GUI.  Drawing one per
+                    # adjacent sample pair floods the lane with
+                    # overlapping diamonds on dense (1 ns) tables.
                     pts = s["points"]
                     cy = y0 + si * lane_h + lane_h / 2
-                    for j in range(len(pts) - 1):
-                        mx = (px(pts[j][0]) + px(pts[j + 1][0])) / 2
+                    runs = []
+                    for x, y in pts:
+                        if runs and runs[-1][1] == y:
+                            continue
+                        runs.append([x, y])
+                    for j, (x0_, y) in enumerate(runs):
+                        x1_ = runs[j + 1][0] if j + 1 < len(runs) else pts[-1][0]
+                        if x1_ <= x0_:
+                            continue
+                        mx = (px(x0_) + px(x1_)) / 2
                         draw.polygon(
-                            [(px(pts[j][0]), cy), (mx, cy - lane_h * 0.35),
-                             (px(pts[j + 1][0]), cy), (mx, cy + lane_h * 0.35)],
+                            [(px(x0_), cy), (mx, cy - lane_h * 0.35),
+                             (px(x1_), cy), (mx, cy + lane_h * 0.35)],
                             outline=s["color"], width=max(1, round(2 * scale)))
-                        draw.text((mx, cy), str(int(pts[j][1])), font=font,
+                        draw.text((mx, cy), str(int(y)), font=font,
                                   fill=s["color"], anchor="ma")
                 else:
                     pts: list[tuple[float, float]] = []
