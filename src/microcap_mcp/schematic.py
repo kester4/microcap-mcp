@@ -545,7 +545,8 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
     # rot 1/3, making PART and value run together ("C14u").
     bx, by = transform(x0, y0)
     step = 14
-    if label_offset is not None and name in TWO_TERMINAL:
+    if label_offset is not None and (name in TWO_TERMINAL
+                                     or name in ("Pullup", "Pulldown")):
         # Keep labels off the drawn shape: the compdef Label Offset
         # (e.g. Resistor 18,6 / Diode 17,10) lands within the
         # zigzag/triangle once rotated (rot 1/3 -> label on the
@@ -553,7 +554,14 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
         # node number).  Push the perpendicular coordinate to at
         # least 16 px from the shape axis; text starts at ON and
         # runs right, so a left-side label needs the same clearance.
-        if rot % 8 in (1, 3, 5, 7):  # shape axis vertical
+        # Pullup/Pulldown shapes are vertical at rot 0/2 (unlike the
+        # horizontal two-terminal shapes), so their vertical/horizontal
+        # cases are swapped: rot 2 flipped the offset onto the ground
+        # "+" terminal instead of beside the resistor.
+        vertical = (rot % 8 in (1, 3, 5, 7)
+                    if name not in ("Pullup", "Pulldown")
+                    else rot % 8 in (0, 2, 4, 6))
+        if vertical:  # shape axis vertical
             bx = -16 if bx < 0 else max(bx, 16)
         else:  # shape axis horizontal
             if by >= 0:
