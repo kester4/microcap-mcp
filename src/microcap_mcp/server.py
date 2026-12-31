@@ -593,8 +593,9 @@ def microcap_render_schematic(
     GUI-free way to get a schematic picture resembling a GUI
     screenshot.  For Dynamic DC use ``dynamic``
     ({"voltages": {node: value}, "currents": {PART: amps}}): node
-    markers become ``n:value`` and blue current boxes appear past
-    the Minus pin of two-terminal parts.  Animated Meter bodies are
+    markers become ``n:value`` and blue current boxes appear beside
+    two-terminal parts.  Add ``"mode": "ac"`` for Dynamic AC, where
+    node boxes show the phasor magnitude only.  Animated Meter bodies are
     drawn from their attrs; ``meter_values`` ({PART: display
     string}) shows a measured reading.  Free-floating green
     ``labels`` ({"text", "px": [x, y]}) are a legacy fallback — do

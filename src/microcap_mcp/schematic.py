@@ -776,6 +776,12 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
     out = _normalize_page_colors(out)
     # Hand-built files show node numbers by default; templates hide them.
     out = re.sub(r"^Show Nodes=False$", "Show Nodes=True", out, flags=re.M)
+    # Likewise Dynamic DC/AC annotations: render_schematic only draws
+    # node-voltage / current boxes when Show Voltages / Show Current
+    # are on, and templates often have them off (past4 lab_3: the
+    # generated .cir rendered without any dynamic values).
+    out = re.sub(r"^Show Voltages=False$", "Show Voltages=True", out, flags=re.M)
+    out = re.sub(r"^Show Current=False$", "Show Current=True", out, flags=re.M)
     # Analysis window background: some templates (Counter.cir etc.)
     # set the Transient page to black (#000000), so batch /IA plots
     # come out black-backed; hand-built files use white everywhere.

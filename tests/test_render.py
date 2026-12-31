@@ -554,7 +554,22 @@ def test_dynamic_dc_node_voltages_and_current_boxes():
     # path); the connected Minus marker moves away from the body.
     assert ("1:10", (200, 200)) in info["node_markers"]
     assert ("2:-20", (280.0, 200.0)) in info["node_markers"]
-    assert info["current_boxes"] == [("242.857m", (266.0, 200.0))]
+    # Current box sits below the horizontal resistor (midpoint + 30
+    # south), not on the wire past the Minus pin.
+    assert info["current_boxes"] == [("242.857m", (224.0, 242.0))]
+
+
+def test_dynamic_ac_mode_shows_magnitude_only():
+    # Dynamic AC (past4 lab_3): pink boxes carry the phasor magnitude
+    # only, no "n:" prefix; DC keeps "n:value".
+    _data, info = render_schematic(
+        METER_CIR, dynamic={"mode": "ac",
+                            "voltages": {1: 537.4, 2: -20},
+                            "currents": {"R1": 0.242857}})
+    labels = [label for label, _pos in info["node_markers"]]
+    assert "537.4" in labels and "-20" in labels
+    assert not any(":" in label for label in labels)
+    assert info["current_boxes"] == [("242.857m", (224.0, 242.0))]
 
 
 def test_dynamic_dc_off_without_dynamic():

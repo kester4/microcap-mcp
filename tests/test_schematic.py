@@ -152,6 +152,21 @@ def test_finish_white_graph_background():
     assert "#000000" not in out
 
 
+def test_finish_enables_dynamic_display_flags():
+    # Templates often ship Show Voltages/Show Current off; generated
+    # .cir files must show Dynamic DC/AC annotations out of the box.
+    text = ("[Circuit]\nShow Nodes=False\nShow Voltages=False\n"
+            "Show Current=False\n\n"
+            "[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
+            "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
+            "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
+    out = schematic._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
+    assert "Show Nodes=True" in out
+    assert "Show Voltages=True" in out
+    assert "Show Current=True" in out
+    assert "False" not in out.split("[Circuit]")[1].split("\n\n")[0]
+
+
 def test_digital_attrs_non_numeric_fallback():
     attrs = dict(schematic._digital_attrs(
         {"mntymxdly": "D0_GATE", "io_level": "IO_STD"}))

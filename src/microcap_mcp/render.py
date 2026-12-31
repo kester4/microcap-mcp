@@ -531,9 +531,11 @@ def render_schematic(text: str, *, scale: int = 2,
     Dynamic DC annotations are drawn only when *dynamic* is given:
     ``{"voltages": {node: value}, "currents": {PART: amps}}`` turns
     node markers into ``n:value`` (e.g. ``1:4.286``) and adds a blue
-    current box past the Minus pin of each two-terminal part, when
-    [Circuit] Show Voltages/Show Current are on.  Prefer this over
-    free-floating green *labels* (kept for backwards compatibility).
+    current box beside each two-terminal part, when [Circuit] Show
+    Voltages/Show Current are on.  With ``"mode": "ac"`` node boxes
+    show the phasor magnitude only, as in Dynamic AC screenshots.
+    Prefer this over free-floating green *labels* (kept for
+    backwards compatibility).
     Animated Meter bodies are drawn from their attrs; pass
     *meter_values* ({PART: display string}, e.g. ``{"Meter1":
     "10.00"}``) to show a measured reading in the display.
@@ -742,7 +744,9 @@ def render_schematic(text: str, *, scale: int = 2,
             break
     dyn_voltages: dict[int, object] = {}
     dyn_currents: dict[str, object] = {}
+    dyn_ac = False
     if isinstance(dynamic, dict):
+        dyn_ac = str(dynamic.get("mode", "")).lower() == "ac"
         try:
             dyn_voltages = {int(k): v for k, v in (dynamic.get("voltages") or {}).items()}
         except (TypeError, ValueError):
@@ -751,9 +755,13 @@ def render_schematic(text: str, *, scale: int = 2,
             dyn_currents = {str(k): v for k, v in dynamic["currents"].items()}
     def _dyn_label(label: str, node) -> str:
         # Dynamic DC node boxes read "n:value" (GUI screenshots).
+        # Dynamic AC boxes show the phasor magnitude only (past4
+        # lab_3: "537.4" next to each source, no node number).
         # Conversion markers ($DTOA/$ATOD) keep their plain form.
         if "$" in label or not circuit_show_voltages or node not in dyn_voltages:
             return label
+        if dyn_ac:
+            return _fmt_dyn(dyn_voltages[node])
         return f"{label}:{_fmt_dyn(dyn_voltages[node])}"
     node_markers: list[tuple[str, tuple[float, float]]] = []
     if show_nodes and circuit_show_nodes:
@@ -854,10 +862,13 @@ def render_schematic(text: str, *, scale: int = 2,
                                                  pin["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
-    # Dynamic DC current boxes: blue-bordered white box with the
-    # part current, centred 18 schematic units past the Minus pin
-    # along the Plus->Minus axis (GUI screenshots of circuit1-1:
-    # "242.857m" below R1, "171.429m" below R3, "414.286m" below R2).
+    # Dynamic current boxes: blue-bordered white box with the part
+    # current, offset perpendicular to the Plus->Minus axis from the
+    # component midpoint (GUI screenshots: below horizontal parts,
+    # left of vertical ones — e.g. past4 lab_3 Dynamic AC boxes under
+    # V2/V3 and left of V1; circuit1-1: "242.857m" below R1).  Placing
+    # the box on the axis past the Minus pin instead landed on the
+    # part's designator/nominal (lab_3 neutral_sym R1).
     current_boxes: list[tuple[str, tuple[float, float]]] = []
     if circuit_show_current and dyn_currents:
         for comp in circuit["components"]:
@@ -879,10 +890,14 @@ def render_schematic(text: str, *, scale: int = 2,
                 continue
             plus, minus = pins_by_name["Plus"], pins_by_name["Minus"]
             dx, dy = minus[0] - plus[0], minus[1] - plus[1]
-            dist = math.hypot(dx, dy)
-            if not dist:
+            if not math.hypot(dx, dy):
                 continue
-            centre = (minus[0] + dx / dist * 18, minus[1] + dy / dist * 18)
+            mid = ((plus[0] + minus[0]) / 2, (plus[1] + minus[1]) / 2)
+            # South for horizontal parts, west for vertical ones;
+            # 42 units clears the designator text drawn under/left
+            # of the body (lab_3 V2/R2/R3).
+            off = (0.0, 42.0) if abs(dx) >= abs(dy) else (-42.0, 0.0)
+            centre = (mid[0] + off[0], mid[1] + off[1])
             current_boxes.append((_fmt_dyn(dyn_currents[part]), centre))
     # Red junction dots, measured on GUI screenshots (dot diameter
     # 12-13 screen px at zoom 1.875 = ~6.7 schematic units; 8 px at
