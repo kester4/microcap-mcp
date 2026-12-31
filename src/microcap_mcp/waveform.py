@@ -377,7 +377,8 @@ def render_waveform(table: dict, *, title: str | None = None,
                     right_column: str | None = None,
                     cursor_mode: str | None = None,
                     width: int = 1520,
-                    log_x: bool = False) -> tuple[bytes, dict]:
+                    log_x: bool = False,
+                    separate_panes: bool = False) -> tuple[bytes, dict]:
     """Render a waveform table as a Micro-Cap Scope picture.
 
     Series are grouped by the .cir ``[WaveForm]`` ``Plt`` field: one
@@ -385,7 +386,8 @@ def render_waveform(table: dict, *, title: str | None = None,
     Without defs everything goes to a single plot.  Analog curves
     whose amplitudes differ by >=4x are split into one pane each
     (own Y scale, shared cursor pair), so a small curve is not
-    squashed flat by a large one.  ``XRng``/``YRng``
+    squashed flat by a large one; ``separate_panes=True`` splits
+    every analog group into one pane per curve.  ``XRng``/``YRng``
     and ``Range Grid X/Y`` from the first def of a group set the
     ranges and tick steps; otherwise GUI Auto scaling is used.
     Digital ``d(n)`` signals get fixed-height lanes; ``dec(...)``
@@ -432,9 +434,11 @@ def render_waveform(table: dict, *, title: str | None = None,
     # stacked pane (own Y scale), as in the protocol screenshots
     # (input +/-1 mV vs output +/-28 mV in one combined plot would
     # squash the small curve flat).  Comparable curves stay in one
-    # pane.  Split panes share one cursor pair (first peak of each
-    # source curve), so the vertical cursor lines line up across
-    # panes, as in the GUI windows.
+    # pane unless separate_panes=True, which splits every analog
+    # group into one pane per curve (like the GUI's per-expression
+    # Scope windows in the digital-logic protocols).  Split panes
+    # share one cursor pair (first peak of each source curve), so
+    # the vertical cursor lines line up across panes.
     def _span(s: dict) -> float:
         ys = [y for _, y in s["points"]]
         return max(ys) - min(ys) if ys else 0.0
@@ -444,8 +448,9 @@ def render_waveform(table: dict, *, title: str | None = None,
         gs = g["series"]
         spans = [_span(s) for s in gs]
         if (len(gs) >= 2 and not any(s["digital"] for s in gs)
-                and spans and min(spans) > 0
-                and max(spans) / min(spans) >= 4):
+                and (separate_panes
+                     or (spans and min(spans) > 0
+                         and max(spans) / min(spans) >= 4))):
             for s in gs:
                 split_groups.append({"page": g["page"], "series": [s],
                                      "split_from": gs})

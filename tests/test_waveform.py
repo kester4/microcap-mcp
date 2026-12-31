@@ -277,6 +277,21 @@ def test_render_log_single_peak_cursors_on_peak():
     assert info["cursors"]["left_x"] == info["cursors"]["right_x"] == 10.0 ** 1.0
 
 
+def test_render_separate_panes_option():
+    # Same amplitudes: combined by default, one pane per curve with
+    # separate_panes=True (per-expression Scope windows).
+    table = numeric.parse_waveform_table(SINE_TNO)
+    _, info = waveform.render_waveform(table)
+    assert info["groups"] == [{"page": "", "columns": ["V(IN)", "V(OUT)"]}]
+    _, info = waveform.render_waveform(table, separate_panes=True)
+    assert info["groups"] == [
+        {"page": "", "columns": ["V(IN)"]},
+        {"page": "", "columns": ["V(OUT)"]},
+    ]
+    assert info["cursors"]["left_x"] == 1e-4
+    assert info["cursors"]["right_x"] == 2e-4
+
+
 def test_render_na_first_row_no_crash():
     # AC tables start PH(...) with 'NA' (undefined phase at F=1).
     # peak_valley cursors land on x=1, outside PH's numeric range;

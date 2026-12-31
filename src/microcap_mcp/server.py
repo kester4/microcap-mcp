@@ -633,13 +633,16 @@ def microcap_render_waveform(
     filename: str | None = None,
     width: int = 1520,
     log_x: bool = False,
+    separate_panes: bool = False,
 ) -> dict:
     """Render a .TNO/.ANO/.DNO waveform table as a Micro-Cap Scope picture.
 
     Draws the plot area (dashed grid, blue axes, title), one curve per
     column and a legend footer.  Analog curves whose amplitudes
     differ by >=4x get separate stacked panes with their own Y scale
-    (shared cursor pair).  Pass *cir_path* to take curve order,
+    (shared cursor pair); ``separate_panes=True`` gives every analog
+    curve its own pane, like the GUI's per-expression Scope windows.
+    Pass *cir_path* to take curve order,
     colours, visibility (``Enable=Hide``), XRng/YRng from the .cir
     ``[WaveForm]`` definitions.  All-``d(n)`` (0/1) tables get one
     lane per signal, like the GUI.  ``markers`` (default
@@ -672,7 +675,7 @@ def microcap_render_waveform(
             cursors_pair=tuple(cursors_pair) if cursors_pair else None,
             left_column=left_column, right_column=right_column,
             cursor_mode=cursor_mode,
-            width=width, log_x=log_x)
+            width=width, log_x=log_x, separate_panes=separate_panes)
     except ImportError as exc:
         return {"ok": False, "error": f"Pillow is required to render waveforms: {exc}"}
     except (ValueError, IndexError) as exc:
@@ -700,6 +703,7 @@ def microcap_run_transient_plot(
     cursor_mode: str | None = None,
     filename: str | None = None,
     width: int = 1520,
+    separate_panes: bool = False,
 ) -> dict:
     """Run transient analysis and render the Scope picture in one call.
 
@@ -749,7 +753,7 @@ def microcap_run_transient_plot(
             cursors_pair=tuple(cursors_pair) if cursors_pair else None,
             left_column=left_column, right_column=right_column,
             cursor_mode=cursor_mode,
-            width=width)
+            width=width, separate_panes=separate_panes)
     except (ImportError, ValueError, IndexError) as exc:
         run["plot_error"] = str(exc)
         return run
