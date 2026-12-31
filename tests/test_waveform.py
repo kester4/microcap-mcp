@@ -64,10 +64,10 @@ def test_render_plain_analog():
     assert info["digital"] is False
     assert info["x_range"] == [0.0, 8e-4]
     assert info["size"][0] == 1520
-    # Default markers="peak_valley": Left on the last peak of the
-    # first curve, Right on the last peak of the second curve, with
+    # Default markers="peak_valley": Left on the first peak of the
+    # first curve, Right on the first peak of the second curve, with
     # yellow tags in the PNG (as in the protocol screenshots).
-    assert info["cursors"]["left_x"] == 5e-4
+    assert info["cursors"]["left_x"] == 1e-4
     assert info["cursors"]["right_x"] == 2e-4
     assert info["cursors"]["left_column"] == "V(IN)"
     assert info["cursors"]["right_column"] == "V(OUT)"
@@ -87,13 +87,32 @@ def test_render_markers_none_has_no_cursors():
 
 
 def test_render_single_curve_peak_valley_cursors():
-    # One curve: Left on the last peak, Right on the last valley.
+    # One curve with several peaks: Left on the first peak, Right on
+    # the second (period measurement, as in the lab_4 screenshots).
     _, info = waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
                                        columns=["V(IN)"])
-    assert info["cursors"]["left_x"] == 5e-4
-    assert info["cursors"]["right_x"] == 7e-4
+    assert info["cursors"]["left_x"] == 1e-4
+    assert info["cursors"]["right_x"] == 5e-4
     assert info["cursors"]["left_column"] == "V(IN)"
     assert info["cursors"]["right_column"] == "V(IN)"
+
+
+def test_render_decay_cursors_peak_and_efold():
+    # Single-peak decay (lab_4 RC): Left on the peak, Right on the
+    # first falling crossing of peak/e, so Delta is tau.
+    import math
+
+    rows = [[0.0, 0.0], [1e-3, 33.0]]
+    for k in range(2, 9):
+        rows.append([k * 1e-3, 33.0 * math.exp(-(k - 1) * 1e-3 / 2e-3)])
+    table = {"columns": ["T", "v(2)"], "units": ["(Secs)", "(V)"], "rows": rows}
+    _, info = waveform.render_waveform(table)
+    assert info["cursors"]["left_x"] == 1e-3
+    assert abs(info["cursors"]["right_x"] - 3e-3) < 1.5e-4
+    right = info["cursors"]["columns"][0]
+    assert abs(right["right"] - 33.0 / math.e) < 0.05
+    assert info["cursors"]["left_column"] == "v(2)"
+    assert info["cursors"]["right_column"] == "v(2)"
 
 
 def test_render_peak_valley_markers():

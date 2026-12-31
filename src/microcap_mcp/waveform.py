@@ -378,12 +378,15 @@ def render_waveform(table: dict, *, title: str | None = None,
     Digital ``d(n)`` signals get fixed-height lanes; ``dec(...)``
     columns get diamond lanes with the value printed.  ``markers``
     (default ``peak_valley``): "none" | "high_low" | "peak_valley".
-    With ``peak_valley`` the Left cursor sits on the last (steady
-    state) peak of the first curve of each plot and the Right cursor
-    on the last peak of the second curve (last valley for a
-    single-curve plot), so the yellow tags and the
-    Left/Right/Delta/Slope footer are always present, as in the
-    protocols.  ``cursors_pair`` is (Left x, Right x);
+    With ``peak_valley`` the cursors sit on the first two extrema
+    of the plot, as in the protocols (not the last ones): two
+    curves — first peak of each; one curve with several peaks —
+    its first two peaks (period); one curve with a single peak —
+    the peak and the first falling crossing of peak/e (the τ
+    measurement of lab_4).  Pass an explicit ``cursors_pair`` for
+    any other measurement, e.g. Go-to-Y points.  The yellow tags
+    and the Left/Right/Delta/Slope footer are always present.
+    ``cursors_pair`` is (Left x, Right x);
     ``left_column``/``right_column`` pick the attached curve per
     plot (default: first / second series of the plot).
     ``cursor_mode`` ("peak", "valley", "high", "low") places the Left
@@ -620,16 +623,34 @@ def render_waveform(table: dict, *, title: str | None = None,
             except (ValueError, IndexError):
                 pair = None
         elif pair is None and markers != "none":
-            def _last(kind: str, s):
-                # Last extremum: the steady-state period, not the
-                # startup transient (reference screenshots place the
-                # cursors on the last period's peaks).
+            def _hits(kind: str, s) -> list[dict]:
                 try:
-                    hits = cursors.local_extrema(table, s["col"], kind,
+                    return cursors.local_extrema(table, s["col"], kind,
                                                  prominence=prominence)
                 except (ValueError, IndexError):
-                    return None
-                return hits[-1]["x"] if hits else None
+                    return []
+
+            def _peak_hits(s) -> list[dict]:
+                # Drop rounding-level wiggles on a flat top (the
+                # initial pulse of lab_4 RLC yields two "peaks" 0.1 ms
+                # apart): a peak counts only if the valley between it
+                # and the previous kept peak dips at least 5% of the
+                # global span below both.
+                peaks = _hits("peak", s)
+                if len(peaks) < 2:
+                    return peaks
+                try:
+                    ext = cursors.global_extrema(table, s["col"])
+                    thresh = 0.05 * (ext["high"]["y"] - ext["low"]["y"])
+                except (ValueError, IndexError):
+                    return peaks
+                kept = [peaks[0]]
+                for p in peaks[1:]:
+                    between = [y for x, y in s["points"]
+                               if kept[-1]["x"] < x < p["x"]]
+                    if between and min(between) <= min(kept[-1]["y"], p["y"]) - thresh:
+                        kept.append(p)
+                return kept
 
             def _global(want_high: bool, s):
                 try:
@@ -638,24 +659,35 @@ def render_waveform(table: dict, *, title: str | None = None,
                 except (ValueError, IndexError):
                     return None
 
+            def _efold_x(s, start_x: float, peak_y: float):
+                # First falling crossing of peak/e after start_x
+                # (Go to Y, as in the lab_4 τ screenshots: Delta is τ).
+                try:
+                    hit = cursors.go_to_y(table, s["col"], peak_y / math.e,
+                                          direction="fall", x_min=start_x)
+                except (ValueError, IndexError):
+                    return None
+                return hit["x"] if hit else None
+
             if markers == "high_low":
                 lx, rx = _global(True, left_col), _global(False, right_col)
-            else:  # peak_valley
-                lx = _last("peak", left_col)
-                if lx is None:
-                    lx = _global(True, left_col)
-                if lx is None:
-                    lx = _last("valley", left_col)
-                if right_col is left_col:
-                    rx = _last("valley", left_col)
+            elif right_col is left_col:
+                peaks = _peak_hits(left_col)
+                if len(peaks) >= 2:
+                    lx, rx = peaks[0]["x"], peaks[1]["x"]
+                elif peaks:
+                    lx = peaks[0]["x"]
+                    rx = _efold_x(left_col, lx, peaks[0]["y"])
                     if rx is None:
-                        rx = lx
+                        valleys = [v for v in _hits("valley", left_col)
+                                   if v["x"] > lx]
+                        rx = valleys[0]["x"] if valleys else lx
                 else:
-                    rx = _last("peak", right_col)
-                    if rx is None:
-                        rx = _last("valley", right_col)
-                    if rx is None:
-                        rx = _global(True, right_col)
+                    lx, rx = _global(True, left_col), _global(False, left_col)
+            else:  # two curves: first peak of each (phase shift)
+                lp, rp = _peak_hits(left_col), _peak_hits(right_col)
+                lx = lp[0]["x"] if lp else _global(True, left_col)
+                rx = rp[0]["x"] if rp else _global(True, right_col)
             pair = (lx, rx) if lx is not None and rx is not None else None
 
         def _hit(s, cx):
