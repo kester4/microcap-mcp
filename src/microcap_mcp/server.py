@@ -641,8 +641,9 @@ def microcap_render_waveform(
     ``[WaveForm]`` definitions.  All-``d(n)`` (0/1) tables get one
     lane per signal, like the GUI.  ``markers`` (default
     "peak_valley"): "none" | "high_low" | "peak_valley" — Left/Right
-    cursors on the first peaks of the first two curves, with yellow
-    tags and a Left/Right/Delta/Slope footer, as in the protocols.
+    cursors on the last (steady-state) peaks of the first two curves,
+    with yellow tags and a Left/Right/Delta/Slope footer, as in the
+    protocols.
     ``cursors_pair`` = [Left x, Right x] draws dashed cursor lines,
     yellow tags and a Left/Right/Delta/Slope footer.  ``y_range`` is
     [ymax, ymin] as in .cir YRng.  Requires a .PRINT table, i.e. a
