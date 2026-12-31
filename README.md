@@ -33,6 +33,68 @@ MCP-сервер для **Micro-Cap 12**: построение схем и SPICE
 | `microcap_primitive_groups`, `microcap_primitive_catalog`, `microcap_create_primitive_gallery` | Красные категории Analog/Digital Primitives из `Standard.cmp`/`standard.shp` (280 компонентов): каталог с пинами и галереи `.cir`+PNG по подменю для сверки с GUI |
 | `microcap_open_in_gui` | Открыть схему в GUI Micro-Cap |
 
+## Галерея
+
+Рендеры ниже сделаны кодом сервера (`microcap_render_schematic` /
+`microcap_render_waveform`), а не скриншотами GUI.
+
+<table>
+<tr>
+<td width="50%">
+
+**Схема с Dynamic DC** — потенциалы узлов `n:value` и боксы токов
+(`dynamic`, `Show Voltages`/`Show Current`).
+
+![Dynamic DC](docs/gallery/schematic_dynamic_dc.png)
+
+</td>
+<td width="50%">
+
+**Animated Meter** — тело, семисегментный дисплей и показания
+(`meter_values`).
+
+![Animated Meter](docs/gallery/schematic_meter.png)
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+**Цифровой Scope** — дорожки `d(n)`, алмазная дорожка `dec(...)`
+с значениями, Left/Right 0/1.
+
+![Digital waveform](docs/gallery/waveform_digital_dec.png)
+
+</td>
+<td width="50%">
+
+**Транзиент** — Peak/Valley-теги и футер Left/Right/Delta/Slope
+(по умолчанию `markers="peak_valley"`).
+
+![Transient](docs/gallery/waveform_transient.png)
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+**AC на лог-оси** — модуль и фаза отдельными панелями
+(`log_x`, `separate_panes`).
+
+![AC log-x](docs/gallery/waveform_ac_log.png)
+
+</td>
+<td width="50%">
+
+**Раздельные панели** — кривые с амплитудами, отличающимися ≥4×,
+получают собственную шкалу Y (общая пара курсоров).
+
+![Split panes](docs/gallery/waveform_split_panes.png)
+
+</td>
+</tr>
+</table>
+
 ## Установка
 
 ```powershell
