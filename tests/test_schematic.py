@@ -215,6 +215,17 @@ def test_comp_block_hides_long_source_value():
     assert "V=20\nStyle=8192" in out
 
 
+def test_comp_block_transistor_model_visible():
+    # BJT/FET model names (e.g. 2N2222) are drawn under the
+    # designator in GUI screenshots; diode MODEL stays hidden.
+    out = schematic._comp_block("NPN", (400, 200), 0,
+                                [("PART", "Q1"), ("MODEL", "2N2222")])
+    assert "V=2N2222\nStyle=8192" in out
+    out = schematic._comp_block("Diode", (400, 200), 0,
+                                [("PART", "D1"), ("MODEL", "$GENERIC")])
+    assert "V=$GENERIC\n\n" in out
+
+
 def test_comp_block_rotated_labels_stack_vertically():
     # Regression (tasks 15/17): the +14 px step must stay vertical
     # after rotation, not become a horizontal row ("C14u", "R1250").

@@ -496,7 +496,9 @@ def lookup_pin_positions(install: MicroCapInstall, name: str,
 # Attributes drawn on the schematic (Style=8192): the part name and
 # the primary value (resistance/capacitance/inductance, source VALUE,
 # transfer function).  MODEL and PACKAGE stay in the file but hidden,
-# as in hand-built .cir files (e.g. no "$GENERIC" under a diode).
+# as in hand-built .cir files (e.g. no "$GENERIC" under a diode) —
+# except transistors (BJT/FET), whose model name (e.g. 2N2222) is
+# drawn under the designator in GUI screenshots.
 # Exception: long waveform VALUE strings (Voltage/Current Source,
 # Switch, ISource) stay hidden too — hand-built .cir files place them
 # far off or without Style=8192; only Battery's short VALUE is drawn.
@@ -560,10 +562,14 @@ def _comp_block(name: str, px: tuple[int, int], rot: int,
                 by = min(by, -16)
                 # Stack away from the shape (upwards), not onto it.
                 step = -14
+    upper = name.upper()
+    model_visible = upper in {"NPN", "PNP", "NMOS", "PMOS"} \
+        or "FET" in upper or "BJT" in upper
     for idx, (key, value) in enumerate(attrs):
         ox, oy = bx, by + step * idx
         s += f"[Attr]\nON={ox},{oy},{key}\nV={value}\n"
-        if key in _VISIBLE_ATTRS and not (
+        if (key in _VISIBLE_ATTRS
+                or (key == "MODEL" and model_visible)) and not (
                 key == "VALUE" and name in _HIDDEN_VALUE_NAMES):
             s += "Style=8192\n"
         s += "\n"

@@ -637,7 +637,9 @@ def microcap_render_waveform(
     """Render a .TNO/.ANO/.DNO waveform table as a Micro-Cap Scope picture.
 
     Draws the plot area (dashed grid, blue axes, title), one curve per
-    column and a legend footer.  Pass *cir_path* to take curve order,
+    column and a legend footer.  Analog curves whose amplitudes
+    differ by >=4x get separate stacked panes with their own Y scale
+    (shared cursor pair).  Pass *cir_path* to take curve order,
     colours, visibility (``Enable=Hide``), XRng/YRng from the .cir
     ``[WaveForm]`` definitions.  All-``d(n)`` (0/1) tables get one
     lane per signal, like the GUI.  ``markers`` (default

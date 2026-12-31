@@ -192,6 +192,16 @@ def _log_ticks(lo: float, hi: float) -> list[float]:
     return vals
 
 
+def _log_label(t: float) -> str:
+    """Decade tick label as in the GUI: 1, 10, 100, ..., 1M, 10M
+    (never ``1.00E-06M``)."""
+    if t >= 1e6:
+        return f"{t / 1e6:g}M"
+    if t >= 1:
+        return f"{t:g}"
+    return _fmt(t, _si_prefix(t), 0)
+
+
 # ---------------------------------------------------------------- drawing
 
 def _dashed_line(draw, p1, p2, fill, width=1, dash=6, gap=4):
@@ -372,7 +382,10 @@ def render_waveform(table: dict, *, title: str | None = None,
 
     Series are grouped by the .cir ``[WaveForm]`` ``Plt`` field: one
     plot (with its own footer) per group, stacked like the GUI.
-    Without defs everything goes to a single plot.  ``XRng``/``YRng``
+    Without defs everything goes to a single plot.  Analog curves
+    whose amplitudes differ by >=4x are split into one pane each
+    (own Y scale, shared cursor pair), so a small curve is not
+    squashed flat by a large one.  ``XRng``/``YRng``
     and ``Range Grid X/Y`` from the first def of a group set the
     ranges and tick steps; otherwise GUI Auto scaling is used.
     Digital ``d(n)`` signals get fixed-height lanes; ``dec(...)``
@@ -415,10 +428,73 @@ def render_waveform(table: dict, *, title: str | None = None,
                 "series": [s],
             })
 
+    # Analog curves whose amplitudes differ by >=4x get their own
+    # stacked pane (own Y scale), as in the protocol screenshots
+    # (input +/-1 mV vs output +/-28 mV in one combined plot would
+    # squash the small curve flat).  Comparable curves stay in one
+    # pane.  Split panes share one cursor pair (first peak of each
+    # source curve), so the vertical cursor lines line up across
+    # panes, as in the GUI windows.
+    def _span(s: dict) -> float:
+        ys = [y for _, y in s["points"]]
+        return max(ys) - min(ys) if ys else 0.0
+
+    split_groups: list[dict] = []
+    for g in groups:
+        gs = g["series"]
+        spans = [_span(s) for s in gs]
+        if (len(gs) >= 2 and not any(s["digital"] for s in gs)
+                and spans and min(spans) > 0
+                and max(spans) / min(spans) >= 4):
+            for s in gs:
+                split_groups.append({"page": g["page"], "series": [s],
+                                     "split_from": gs})
+        else:
+            split_groups.append(g)
+    groups = split_groups
+
+    def _peak_hits_series(s: dict) -> list[dict]:
+        try:
+            peaks = cursors.local_extrema(table, s["col"], "peak",
+                                          prominence=prominence)
+        except (ValueError, IndexError):
+            return []
+        if len(peaks) < 2:
+            return peaks
+        try:
+            ext = cursors.global_extrema(table, s["col"])
+            thresh = 0.05 * (ext["high"]["y"] - ext["low"]["y"])
+        except (ValueError, IndexError):
+            return peaks
+        kept = [peaks[0]]
+        for p in peaks[1:]:
+            between = [y for x, y in s["points"]
+                       if kept[-1]["x"] < x < p["x"]]
+            if between and min(between) <= min(kept[-1]["y"], p["y"]) - thresh:
+                kept.append(p)
+        return kept
+
+    def _first_peak_x(s: dict):
+        hits = _peak_hits_series(s)
+        if hits:
+            return hits[0]["x"]
+        try:
+            return cursors.global_extrema(table, s["col"])["high"]["x"]
+        except (ValueError, IndexError):
+            return None
+
+    if markers == "peak_valley" and cursors_pair is None and cursor_mode is None:
+        for g in groups:
+            src = g.get("split_from")
+            if src and len(src) >= 2:
+                lx, rx = _first_peak_x(src[0]), _first_peak_x(src[1])
+                if lx is not None and rx is not None:
+                    g["shared_pair"] = (lx, rx)
+
     # Cursor placement is resolved per plot group inside _draw_group:
     # markers-derived cursors belong to that group's curves (Left on
     # the first curve's peak, Right on the second curve's peak), not
-    # to the globally first series.
+    # to the globally first series.  Split panes use their shared pair.
     # Peak/Valley extrema are reported in info; the GUI draws no
     # circles or labels for them, only the cursor tags.
     marker_info: list[dict] = []
@@ -540,6 +616,13 @@ def render_waveform(table: dict, *, title: str | None = None,
 
         if log_x and xmin > 0:
             xticks = _log_ticks(xmin, xmax)
+            # Minor log grid at 2..9 x 10^e, as in the GUI.
+            for e in range(math.ceil(math.log10(xmin)),
+                           math.floor(math.log10(xmax)) + 1):
+                for m in range(2, 10):
+                    t = m * 10.0 ** e
+                    if xmin <= t <= xmax:
+                        _dashed_line(draw, (px(t), y0), (px(t), y1), _GRID)
         elif ge["grid_x"]:
             xticks = []
             v = xmin
@@ -554,8 +637,9 @@ def render_waveform(table: dict, *, title: str | None = None,
                 continue
             _dashed_line(draw, (px(t), y0), (px(t), y1), _GRID)
             anchor = "la" if ti == 0 else ("ra" if ti == len(xticks) - 1 else "ma")
-            draw.text((px(t), y1 + 4), _fmt(t, x_prefix), font=font, fill=_AXIS,
-                      anchor=anchor)
+            draw.text((px(t), y1 + 4),
+                      _log_label(t) if log_x and xmin > 0 else _fmt(t, x_prefix),
+                      font=font, fill=_AXIS, anchor=anchor)
         if digital:
             for si, s in enumerate(gs):
                 if s.get("dec"):
@@ -604,9 +688,9 @@ def render_waveform(table: dict, *, title: str | None = None,
         else:
             right_col = left_col
 
-        # Resolve this plot's cursor pair: explicit pair, cursor_mode,
-        # or markers on this group's curves.
-        pair = cursors_pair
+        # Resolve this plot's cursor pair: split-pane shared pair,
+        # explicit pair, cursor_mode, or markers on this group's curves.
+        pair = g.get("shared_pair", cursors_pair)
         if pair is None and cursor_mode:
             try:
                 if cursor_mode in ("peak", "valley"):
@@ -675,6 +759,12 @@ def render_waveform(table: dict, *, title: str | None = None,
                 peaks = _peak_hits(left_col)
                 if len(peaks) >= 2:
                     lx, rx = peaks[0]["x"], peaks[1]["x"]
+                elif peaks and log_x:
+                    # Frequency response with a single maximum (AC
+                    # magnitude): both cursors on the peak, as in the
+                    # GUI screenshot; the peak/e fall is a time-domain
+                    # (tau) measurement only.
+                    lx = rx = peaks[0]["x"]
                 elif peaks:
                     lx = peaks[0]["x"]
                     rx = _efold_x(left_col, lx, peaks[0]["y"])

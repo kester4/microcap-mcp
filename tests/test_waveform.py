@@ -242,6 +242,41 @@ def test_render_digital_cursor_snaps_to_sample():
     assert (cols["D(2)"]["left"], cols["D(2)"]["right"]) == (0.0, 1.0)
 
 
+def test_render_disparate_scales_split_into_panes():
+    # Input +/-1 vs output +/-28 (sem5_lab1 transient): separate
+    # stacked panes, each with its own Y range, shared cursor pair
+    # (first peak of each curve).
+    import math
+
+    rows = []
+    for i in range(25):
+        t = i * 4e-4
+        rows.append([t, math.sin(2 * math.pi * t / 1.6e-3),
+                     28.0 * math.sin(2 * math.pi * t / 1.6e-3 + math.pi)])
+    table = {"columns": ["T", "V(IN)", "V(OUT)"],
+             "units": ["(Secs)", "(V)", "(V)"], "rows": rows}
+    _, info = waveform.render_waveform(table)
+    assert info["groups"] == [
+        {"page": "", "columns": ["V(IN)"]},
+        {"page": "", "columns": ["V(OUT)"]},
+    ]
+    assert info["cursors"]["left_x"] == pytest.approx(4e-4)
+    assert info["cursors"]["right_x"] == pytest.approx(1.2e-3)
+
+
+def test_render_log_single_peak_cursors_on_peak():
+    # AC magnitude with one maximum: both cursors on the peak
+    # (no peak/e fall — that is a time-domain tau measurement).
+    import math
+
+    rows = [[10.0 ** (i / 20.0), 10.0 * math.exp(-((i - 20) ** 2) / 40.0)]
+            for i in range(41)]
+    table = {"columns": ["F", "V(OUT)"], "units": ["(Hz)", "(V)"],
+             "rows": rows}
+    _, info = waveform.render_waveform(table, log_x=True)
+    assert info["cursors"]["left_x"] == info["cursors"]["right_x"] == 10.0 ** 1.0
+
+
 def test_render_missing_table_rejected():
     with pytest.raises(ValueError):
         waveform.render_waveform(numeric.parse_waveform_table(SINE_TNO),
