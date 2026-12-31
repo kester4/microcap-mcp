@@ -70,7 +70,11 @@ def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
 
     Primitive tuples: ("line", p1, p2), ("poly", [pts], closed),
     ("ellipse", bbox), ("rect", bbox), ("arc", bbox, p1, p2),
-    ("root", name, dx, dy), ("current", p1, p2), ("text", s, x, y).
+    ("root", name, dx, dy), ("current", p1, p2), ("text", s, x, y),
+    ("meter", bbox, border_color, fill_color) for the Animated Meter,
+    whose whole body is one ``Animated Meter=x1,y1,x2,y2`` bbox plus
+    BColor/FColor (the live display itself is drawn by the GUI, so
+    the renderer draws a static meter body from the attrs).
     """
     out: dict[str, list[tuple[str, object]]] = {}
     for name, lines in split_sections(text):
@@ -80,6 +84,15 @@ def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
         shape_name = kv.get("Name")
         if not shape_name:
             continue
+        # Animated Meter colours live on their own lines in the section.
+        meter_colors: dict[str, tuple[int, int, int]] = {}
+        for _prefix in ("BColor", "FColor"):
+            for _line in lines:
+                if _line.startswith(_prefix + "="):
+                    _m = re.search(r"#([0-9A-Fa-f]{6})", _line)
+                    if _m:
+                        meter_colors[_prefix] = tuple(
+                            int(_m.group(1)[k:k + 2], 16) for k in (0, 2, 4))
         prims: list[tuple[str, object]] = []
         i = 0
         while i < len(lines):
@@ -113,6 +126,12 @@ def _parse_shapedefs(text: str) -> dict[str, list[tuple[str, object]]]:
                             pass
                     if len(nums) >= 8:
                         prims.append(("arc", tuple(nums[:4]), (nums[4], nums[5]), (nums[6], nums[7])))
+                elif key == "Animated Meter":
+                    n = _nums(val)
+                    if len(n) >= 4:
+                        prims.append(("meter", (n[0], n[1], n[2], n[3]),
+                                      meter_colors.get("BColor", (0, 0, 0)),
+                                      meter_colors.get("FColor", (228, 228, 228))))
                 elif key == "Current":
                     n = _nums(val)
                     if len(n) >= 4:
@@ -245,6 +264,14 @@ def _parse_circuit(text: str) -> dict:
             if len(n) >= 4:
                 wires.append(((n[0], n[1]), (n[2], n[3])))
         elif name == "Grid Text":
+            # BannerDC formula banners (Temperature / PGT / PDT, one
+            # Grid Text section with several Text= lines) are a
+            # Dynamic DC overlay, not schematic annotation: GUI
+            # screenshots do not show them, and _kv would keep only
+            # the last Text= line.  Skip them entirely.
+            if kv.get("BannerDC") == "True":
+                i += 1
+                continue
             try:
                 if int(kv.get("Page") or 0) >= 1:
                     i += 1
@@ -330,6 +357,14 @@ def _expand_shape(prims, shapes, xf, seen):
                 # the line; their bubble is sub-pixel detail).
                 inner = (x1, sy) if sx < x1 else (x2, sy)
                 yield ("line", xf((sx, sy)), xf(inner))
+        elif kind == "meter":
+            x1, y1, x2, y2 = prim[1]
+            a = xf((x1, y1))
+            b = xf((x2, y2))
+            yield ("meter", (min(a[0], b[0]), min(a[1], b[1]),
+                             max(a[0], b[0]), max(a[1], b[1])),
+                   prim[2] if len(prim) > 2 else (0, 0, 0),
+                   prim[3] if len(prim) > 3 else (228, 228, 228))
         elif kind in ("ellipse", "rect"):
             x1, y1, x2, y2 = prim[1]
             a = xf((x1, y1))
@@ -356,6 +391,12 @@ def _shift_op(op, px):
     if kind in ("ellipse", "rect"):
         return (kind, (op[1][0] + px[0], op[1][1] + px[1],
                        op[1][2] + px[0], op[1][3] + px[1]))
+    if kind == "meter":
+        return ("meter", (op[1][0] + px[0], op[1][1] + px[1],
+                          op[1][2] + px[0], op[1][3] + px[1]),
+                op[2] if len(op) > 2 else (0, 0, 0),
+                op[3] if len(op) > 3 else (228, 228, 228),
+                op[4] if len(op) > 4 else {})
     return op
 
 
@@ -382,20 +423,57 @@ def _font(size: int, style: int = 0):
     return ImageFont.load_default()
 
 
+_SI = {-12: "p", -9: "n", -6: "u", -3: "m", 0: "", 3: "k", 6: "M", 9: "G", 12: "T"}
+
+
+def _fmt_dyn(value) -> str:
+    """Dynamic DC number format (NodeVoltageFormat/CurrentFormat=3).
+
+    SI prefix with 3 decimal places, trailing zeros stripped, as in
+    GUI screenshots: 242.857m, 4.286, -20, 25, 300m, 299.991u.
+    Accepts numeric strings too; non-numeric values pass through.
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if v == 0:
+        return "0"
+    exp = math.floor(math.log10(abs(v)))
+    prefix_exp = max(-12, min(12, (exp // 3) * 3))
+    scaled = v * 10 ** (-prefix_exp)
+    while abs(scaled) >= 1000 and prefix_exp < 12:
+        prefix_exp += 3
+        scaled /= 1000
+    text = f"{scaled:.3f}".rstrip("0").rstrip(".")
+    return f"{text}{_SI[prefix_exp]}"
+
+
 def render_schematic(text: str, *, scale: int = 2,
                      labels: list[dict] | None = None,
-                     show_nodes: bool = True) -> tuple[bytes, dict]:
+                     show_nodes: bool = True,
+                     dynamic: dict | None = None,
+                     meter_values: dict | None = None) -> tuple[bytes, dict]:
     """Render .cir *text* to PNG bytes. Returns (png_bytes, info).
 
     Colours and node-number markers (white rounded rectangles with a
     magenta outline and digit, placed at the net's first pin in file
     order, as in the GUI) follow the GUI [Page] settings, so the
     picture matches a Micro-Cap screenshot
-    of the same .cir (without the GUI chrome, the transient
-    selection highlight, and without Dynamic DC annotations — use
-    ``labels`` for measured values).  ``show_nodes`` draws predicted
-    node numbers (from schematic.compute_nets); the Current arrows
-    of two-terminal shapes are not drawn, as in GUI screenshots.
+    of the same .cir (without the GUI chrome and the transient
+    selection highlight).  ``show_nodes`` draws predicted node
+    numbers (from schematic.compute_nets); the Current arrows of
+    two-terminal shapes are not drawn, as in GUI screenshots.
+
+    Dynamic DC annotations are drawn only when *dynamic* is given:
+    ``{"voltages": {node: value}, "currents": {PART: amps}}`` turns
+    node markers into ``n:value`` (e.g. ``1:4.286``) and adds a blue
+    current box past the Minus pin of each two-terminal part, when
+    [Circuit] Show Voltages/Show Current are on.  Prefer this over
+    free-floating green *labels* (kept for backwards compatibility).
+    Animated Meter bodies are drawn from their attrs; pass
+    *meter_values* ({PART: display string}, e.g. ``{"Meter1":
+    "10.00"}``) to show a measured reading in the display.
     """
     from PIL import Image, ImageDraw
 
@@ -465,6 +543,7 @@ def render_schematic(text: str, *, scale: int = 2,
             continue
         shape_name = compdefs.get(comp.get("name") or "")
         if shape_name and shape_name in shapes:
+            attr_map = {a["key"]: a["value"] for a in comp.get("attrs", []) if a["key"]}
             for op in _expand_shape(shapes[shape_name], shapes,
                                     lambda p, rot=rot: ROT_TRANSFORMS[rot % 8](p[0], p[1]),
                                     set()):
@@ -474,6 +553,15 @@ def render_schematic(text: str, *, scale: int = 2,
                     texts.append((op[1], (px[0] + op[2][0], px[1] + op[2][1]),
                                   comp_color, op[3] if len(op) > 3 else 12,
                                   op[4] if len(op) > 4 else 0))
+                elif op[0] == "meter":
+                    part = attr_map.get("PART", "")
+                    meta = {"part": part,
+                            "digital": attr_map.get("ANALOG OR DIGITAL", ""),
+                            "unit": attr_map.get("AMPS OR VOLTS", ""),
+                            "value": str((meter_values or {}).get(part, ""))}
+                    shifted = _shift_op(op, px)
+                    ops.append(((shifted[0], shifted[1], shifted[2], shifted[3], meta),
+                                comp_color))
                 else:
                     ops.append((_shift_op(op, px), comp_color))
         else:
@@ -520,6 +608,7 @@ def render_schematic(text: str, *, scale: int = 2,
         return defn.rstrip("0123456789") in {"AND", "OR", "NAND", "NOR",
                                              "INV", "BUF"}
     ordered_pins: list[tuple[int, int]] = []
+    ordered_comp: list[dict] = []
     ordered_digital: list[bool] = []
     ordered_names: list[str] = []
     ordered_flags: list[str] = []
@@ -539,6 +628,7 @@ def render_schematic(text: str, *, scale: int = 2,
             for pin_name, x, y, _label, flag in meta[1]:
                 pos = _pin_position(px, rot, (x, y))
                 ordered_pins.append(pos)
+                ordered_comp.append(comp)
                 ordered_digital.append(_is_digital_def(meta[0]))
                 ordered_names.append(pin_name)
                 ordered_flags.append(flag)
@@ -558,6 +648,7 @@ def render_schematic(text: str, *, scale: int = 2,
                     macro_pin_positions.add(pos)
         else:
             ordered_pins.append((px[0], px[1]))  # pseudo-pin (Ground, ...)
+            ordered_comp.append(comp)
             ordered_digital.append(False)
             ordered_names.append("")
             ordered_flags.append("")
@@ -566,12 +657,31 @@ def render_schematic(text: str, *, scale: int = 2,
             ordered_analog.append(True)
             ordered_def.append("")
 
-    # [Circuit] Show Nodes=False hides node numbers in the GUI.
-    circuit_show_nodes = True
+    # [Circuit] Show Nodes/Show Voltages/Show Current=False hide
+    # the corresponding Dynamic DC decoration in the GUI.
+    circuit_show_nodes = circuit_show_voltages = circuit_show_current = True
     for name, lines in split_sections(text):
         if name == "Circuit":
-            circuit_show_nodes = _kv(lines).get("Show Nodes", "True") != "False"
+            _ckv = _kv(lines)
+            circuit_show_nodes = _ckv.get("Show Nodes", "True") != "False"
+            circuit_show_voltages = _ckv.get("Show Voltages", "True") != "False"
+            circuit_show_current = _ckv.get("Show Current", "True") != "False"
             break
+    dyn_voltages: dict[int, object] = {}
+    dyn_currents: dict[str, object] = {}
+    if isinstance(dynamic, dict):
+        try:
+            dyn_voltages = {int(k): v for k, v in (dynamic.get("voltages") or {}).items()}
+        except (TypeError, ValueError):
+            dyn_voltages = {}
+        if isinstance(dynamic.get("currents"), dict):
+            dyn_currents = {str(k): v for k, v in dynamic["currents"].items()}
+    def _dyn_label(label: str, node) -> str:
+        # Dynamic DC node boxes read "n:value" (GUI screenshots).
+        # Conversion markers ($DTOA/$ATOD) keep their plain form.
+        if "$" in label or not circuit_show_voltages or node not in dyn_voltages:
+            return label
+        return f"{label}:{_fmt_dyn(dyn_voltages[node])}"
     node_markers: list[tuple[str, tuple[float, float]]] = []
     if show_nodes and circuit_show_nodes:
         try:
@@ -607,12 +717,12 @@ def render_schematic(text: str, *, scale: int = 2,
                                       if not ordered_analog[i]), None)
                 if first_analog is None and first_digital is None:
                     markers_here = [(str(net["predicted_node"]),
-                                     tuple(net["pins"][0]["xy"]))]
+                                     tuple(net["pins"][0]["xy"]), None)]
                 else:
                     markers_here = []
                     if first_analog is not None:
                         markers_here.append((str(net["predicted_node"]),
-                                             ordered_pins[first_analog]))
+                                             ordered_pins[first_analog], first_analog))
                     if first_digital is not None and (
                             first_analog is None
                             or ordered_def[first_analog] in {"Macro", "ADC", "DAC"}):
@@ -622,8 +732,9 @@ def render_schematic(text: str, *, scale: int = 2,
                                 or ordered_names[first_digital].startswith(
                                     ("Out", "O", "Q"))
                             label = f"{label}${'DTOA' if is_out else 'ATOD'}"
-                        markers_here.append((label, ordered_pins[first_digital]))
-                for label, pos in markers_here:
+                        markers_here.append((label, ordered_pins[first_digital],
+                                             first_digital))
+                for label, pos, pin_idx in markers_here:
                     if pos in seen_pos:
                         continue
                     seen_pos.add(pos)
@@ -631,7 +742,31 @@ def render_schematic(text: str, *, scale: int = 2,
                                                pos[0], pos[1]))
                     if offset:
                         pos = (pos[0] + offset[0], pos[1] + offset[1])
-                    node_markers.append((label, pos))
+                    dyn_label = _dyn_label(label, net["predicted_node"])
+                    if dyn_label != label and pin_idx is not None \
+                            and ordered_names[pin_idx] in ("Plus", "Minus"):
+                        # Dynamic DC: the node box sits away from the
+                        # component body, past the current box (GUI
+                        # screenshots of circuit1-1: "1:10" above R1,
+                        # "2:-20" below the "300m" box).
+                        _comp = ordered_comp[pin_idx]
+                        _meta = compdef_meta.get(_comp.get("name") or "")
+                        if _meta and len(_meta[1]) == 2:
+                            try:
+                                _px = tuple(int(v) for v in _comp["px"].split(",")[:2])
+                                _rot = int(_comp.get("rot") or 0)
+                                _by_name = {n: _pin_position(_px, _rot, (x, y))
+                                            for n, x, y, _l, _f in _meta[1]}
+                                _dx = _by_name["Minus"][0] - _by_name["Plus"][0]
+                                _dy = _by_name["Minus"][1] - _by_name["Plus"][1]
+                                _dist = math.hypot(_dx, _dy)
+                                if _dist:
+                                    _sign = 1 if ordered_names[pin_idx] == "Minus" else -1
+                                    pos = (pos[0] + _sign * _dx / _dist * 32,
+                                           pos[1] + _sign * _dy / _dist * 32)
+                            except (ValueError, TypeError, AttributeError, KeyError):
+                                pass
+                    node_markers.append((dyn_label, pos))
             # Unconnected pins get their own node number in the GUI
             # (e.g. every floating flip-flop power pin), placed at
             # the pin itself.
@@ -642,9 +777,40 @@ def render_schematic(text: str, *, scale: int = 2,
                 if pos in seen_pos:
                     continue
                 seen_pos.add(pos)
-                node_markers.append((str(pin["predicted_node"]), pos))
+                node_markers.append((_dyn_label(str(pin["predicted_node"]),
+                                                 pin["predicted_node"]), pos))
         except Exception as exc:  # noqa: BLE001 - node numbers are decoration
             warnings.append(f"node numbers skipped: {exc}")
+    # Dynamic DC current boxes: blue-bordered white box with the
+    # part current, centred 18 schematic units past the Minus pin
+    # along the Plus->Minus axis (GUI screenshots of circuit1-1:
+    # "242.857m" below R1, "171.429m" below R3, "414.286m" below R2).
+    current_boxes: list[tuple[str, tuple[float, float]]] = []
+    if circuit_show_current and dyn_currents:
+        for comp in circuit["components"]:
+            try:
+                px = tuple(int(v) for v in comp["px"].split(",")[:2])
+                rot = int(comp.get("rot") or 0)
+            except (ValueError, TypeError, AttributeError):
+                continue
+            meta = compdef_meta.get(comp.get("name") or "")
+            if not meta or len(meta[1]) != 2:
+                continue
+            part = next((a["value"] for a in comp.get("attrs", [])
+                         if a["key"] == "PART"), "")
+            if part not in dyn_currents:
+                continue
+            pins_by_name = {name: _pin_position(px, rot, (x, y))
+                            for name, x, y, _label, _flag in meta[1]}
+            if "Plus" not in pins_by_name or "Minus" not in pins_by_name:
+                continue
+            plus, minus = pins_by_name["Plus"], pins_by_name["Minus"]
+            dx, dy = minus[0] - plus[0], minus[1] - plus[1]
+            dist = math.hypot(dx, dy)
+            if not dist:
+                continue
+            centre = (minus[0] + dx / dist * 18, minus[1] + dy / dist * 18)
+            current_boxes.append((_fmt_dyn(dyn_currents[part]), centre))
     # Red junction dots, measured on GUI screenshots (dot diameter
     # 12-13 screen px at zoom 1.875 = ~6.7 schematic units; 8 px at
     # zoom 1.25 in laba.cir): a dot is drawn where >= 3 wire segments
@@ -678,8 +844,10 @@ def render_schematic(text: str, *, scale: int = 2,
         elif op[0] == "poly":
             for p in op[1]:
                 _collect(p)
-        elif op[0] in ("ellipse", "rect"):
+        elif op[0] in ("ellipse", "rect", "meter"):
             _collect((op[1][0], op[1][1])); _collect((op[1][2], op[1][3]))
+    for _t, (x, y) in current_boxes:
+        xs += [x - 40, x + 40]; ys += [y - 12, y + 12]
     for _t, (x, y), _c, _size, _style in texts:
         xs += [x, x + 40]; ys += [y, y + 20]
     for _t, (x, y) in pin_texts:
@@ -744,6 +912,40 @@ def render_schematic(text: str, *, scale: int = 2,
                 draw.ellipse([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
         elif op[0] == "rect":
             draw.rectangle([S((op[1][0], op[1][1])), S((op[1][2], op[1][3]))], outline=color, width=lw)
+        elif op[0] == "meter":
+            # Static Animated Meter body (GUI screenshot, e.g.
+            # past4 lab_1/circuit1-1): grey box, black display inset,
+            # red digits (only when a value is supplied), unit letter
+            # and the Digital/Analog + Volts/Amps selectors, the
+            # attr-selected one bold.
+            x1, y1, x2, y2 = op[1]
+            border = op[2] if len(op) > 2 else (0, 0, 0)
+            fill = op[3] if len(op) > 3 else (228, 228, 228)
+            meta = op[4] if len(op) > 4 else {}
+            draw.rectangle([S((x1, y1)), S((x2, y2))], fill=fill, outline=border, width=lw)
+            disp = (x1 + 8, y1 + 10, x2 - 8, y1 + 62)
+            draw.rectangle([S((disp[0], disp[1])), S((disp[2], disp[3]))], fill=(0, 0, 0))
+            if meta.get("value"):
+                draw.text(S(((disp[0] + disp[2]) / 2, (disp[1] + disp[3]) / 2)),
+                          meta["value"], font=_font(max(11, round(22 * scale))),
+                          fill=(255, 0, 0), anchor="mm")
+            unit = (meta.get("unit") or "").lower()
+            unit_letter = "V" if unit.startswith("volt") or unit == "v" else \
+                "A" if unit.startswith("amp") or unit == "a" else ""
+            if unit_letter:
+                draw.text(S(((disp[0] + disp[2]) / 2, disp[3] + 6)), unit_letter,
+                          font=_font(max(11, round(11 * scale))), fill=(0, 0, 0),
+                          anchor="ma")
+            sel_digital = (meta.get("digital") or "").lower().startswith("digital")
+            sel_volts = unit.startswith("volt") or unit == "v"
+            for label, selected, pos in (
+                    ("Digital", sel_digital, (x1 + 8, y2 - 30)),
+                    ("Analog", not sel_digital, (x1 + 8, y2 - 14)),
+                    ("Volts", sel_volts, (x2 - 40, y2 - 30)),
+                    ("Amps", not sel_volts, (x2 - 40, y2 - 14))):
+                draw.text(S(pos), label,
+                          font=_font(max(11, round(11 * scale)), style=2 if selected else 0),
+                          fill=(0, 0, 0))
     for x, y in junction_points:
         cx, cy = S((x, y))
         # GUI dot diameter 12-13 screen px at zoom 1.875 = 6.7 units.
@@ -770,6 +972,25 @@ def render_schematic(text: str, *, scale: int = 2,
         else:
             draw.text((cx - 3 * scale, cy - 5 * scale), number,
                       fill=node_color, font=node_font)
+    # Dynamic DC current boxes (blue outline/text on white, like the
+    # node boxes but in the component colour).
+    for value_text, (x, y) in current_boxes:
+        cx, cy = S((x, y))
+        rx, ry = max(6.4 * scale, 20 * scale), 6.95 * scale
+        try:
+            bbox = draw.textbbox((0, 0), value_text, font=node_font)
+            rx = max(rx, (bbox[2] - bbox[0]) / 2 + 2 * scale)
+        except Exception:  # noqa: BLE001 - keep default box
+            bbox = None
+        draw.rounded_rectangle([cx - rx, cy - ry, cx + rx, cy + ry],
+                               radius=int(min(rx, ry) * 0.45), fill="white",
+                               outline=comp_color, width=max(1, scale))
+        if bbox is not None:
+            draw.text((cx - (bbox[2] - bbox[0]) / 2, cy - (bbox[3] - bbox[1]) / 2 - bbox[1]),
+                      value_text, fill=comp_color, font=node_font)
+        else:
+            draw.text((cx - 3 * scale, cy - 5 * scale), value_text,
+                      fill=comp_color, font=node_font)
     # Pin names inside flip-flop boxes: Pin Connection Height=-10.
     # pin_texts anchors are baselines (see collection above).
     if pin_texts:
@@ -801,4 +1022,5 @@ def render_schematic(text: str, *, scale: int = 2,
         "size": [img.size[0], img.size[1]],
         "warnings": warnings,
         "node_markers": node_markers,
+        "current_boxes": current_boxes,
     }

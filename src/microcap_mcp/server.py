@@ -582,6 +582,8 @@ def microcap_render_schematic(
     scale: int = 2,
     labels: list[dict] | None = None,
     show_nodes: bool = True,
+    dynamic: dict | None = None,
+    meter_values: dict | None = None,
 ) -> dict:
     """Render a .cir schematic to a PNG image for reports/protocols.
 
@@ -589,11 +591,14 @@ def microcap_render_schematic(
     attributes, [Grid Text]) in the GUI [Page] colours, with node
     numbers — batch ``/ic`` hangs non-interactively, so this is the
     GUI-free way to get a schematic picture resembling a GUI
-    screenshot.  It is a drawing of the file, not a Dynamic DC
-    screenshot: add measured node voltages/currents with ``labels``
-    ({"text", "px": [x, y]} in schematic px, e.g. from
-    microcap_parse_numeric), or draw them from the numeric results
-    yourself.  Requires Pillow.
+    screenshot.  For Dynamic DC use ``dynamic``
+    ({"voltages": {node: value}, "currents": {PART: amps}}): node
+    markers become ``n:value`` and blue current boxes appear past
+    the Minus pin of two-terminal parts.  Animated Meter bodies are
+    drawn from their attrs; ``meter_values`` ({PART: display
+    string}) shows a measured reading.  Free-floating green
+    ``labels`` ({"text", "px": [x, y]}) are a legacy fallback — do
+    not use them for node voltages/currents.  Requires Pillow.
     """
     p = Path(path)
     if not p.is_file() or p.suffix.lower() != ".cir":
@@ -601,7 +606,8 @@ def microcap_render_schematic(
     try:
         data, info = render.render_schematic(
             p.read_text(errors="ignore"), scale=scale, labels=labels,
-            show_nodes=show_nodes)
+            show_nodes=show_nodes, dynamic=dynamic,
+            meter_values=meter_values)
     except ImportError as exc:
         return {"ok": False, "error": f"Pillow is required to render schematics: {exc}"}
     except ValueError as exc:

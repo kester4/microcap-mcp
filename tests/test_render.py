@@ -445,6 +445,134 @@ Px=200,200
     assert img.getpixel((img.width // 2, img.height // 2)) != (0, 0, 255)
 
 
+def test_fmt_dyn_matches_gui_format():
+    from microcap_mcp.render import _fmt_dyn
+    assert _fmt_dyn(0.242857) == "242.857m"
+    assert _fmt_dyn(4.286) == "4.286"
+    assert _fmt_dyn(-20) == "-20"
+    assert _fmt_dyn(25) == "25"
+    assert _fmt_dyn(0.3) == "300m"
+    assert _fmt_dyn(299.991e-6) == "299.991u"
+    assert _fmt_dyn(0) == "0"
+
+
+METER_CIR = """[Main]
+Version=12.00
+
+[shapedef]
+Name=Animated Meter
+Animated Meter=0,-16,128,96
+BColor=#000000
+FColor=#E4E4E4
+Current=-16,64,0,64
+
+[shapedef]
+Name=Resistor
+Line=0,0,48,0
+
+[compdef]
+Name=Animated Meter
+Definition=ANIMATED METER
+Shape=Animated Meter
+PinCnt=2
+Pin="Plus",0,9
+Pin="Minus",0,11
+
+[compdef]
+Name=Resistor
+Shape=Resistor
+PinCnt=2
+Pin="Plus",0,0
+Pin="Minus",6,0
+
+[Circuit]
+Show Nodes=True
+Show Voltages=True
+Show Current=True
+
+[Comp]
+Name=Resistor
+Px=200,200
+Rot=0
+
+[Attr]
+ON=0,0,PART
+V=R1
+Style=8192
+
+[Comp]
+Name=Animated Meter
+Px=400,200
+Rot=0
+
+[Attr]
+ON=68,98,PART
+V=Meter1
+Style=8192
+
+[Attr]
+ON=0,0,ANALOG OR DIGITAL
+V=Digital
+
+[Attr]
+ON=0,0,AMPS OR VOLTS
+V=Amps
+
+[Wire]
+Pxs=248,200,400,272
+
+[Schematic]
+"""
+
+
+def test_animated_meter_body_is_drawn():
+    # The meter is one bbox primitive; without parsing it the
+    # render lost the whole voltmeter (past4 lab_1/circuit1-1).
+    from io import BytesIO
+
+    from PIL import Image
+
+    data, info = render_schematic(METER_CIR, scale=2,
+                                  meter_values={"Meter1": "10.00"})
+    assert info["warnings"] == []
+    img = Image.open(BytesIO(data)).convert("RGB")
+    grey = sum(1 for x in range(img.width) for y in range(img.height)
+               if img.getpixel((x, y)) == (228, 228, 228))
+    black = sum(1 for x in range(img.width) for y in range(img.height)
+                if img.getpixel((x, y)) == (0, 0, 0))
+    red = sum(1 for x in range(img.width) for y in range(img.height)
+              if img.getpixel((x, y)) == (255, 0, 0))
+    assert grey > 500 and black > 500 and red > 20
+
+
+def test_dynamic_dc_node_voltages_and_current_boxes():
+    data, info = render_schematic(
+        METER_CIR, dynamic={"voltages": {1: 10, 2: -20},
+                            "currents": {"R1": 0.242857}})
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    # Plus is unconnected: its marker stays on the pin (unconnected
+    # path); the connected Minus marker moves away from the body.
+    assert ("1:10", (200, 200)) in info["node_markers"]
+    assert ("2:-20", (280.0, 200.0)) in info["node_markers"]
+    assert info["current_boxes"] == [("242.857m", (266.0, 200.0))]
+
+
+def test_dynamic_dc_off_without_dynamic():
+    _data, info = render_schematic(METER_CIR)
+    assert all(":" not in label for label, _pos in info["node_markers"])
+    assert info["current_boxes"] == []
+
+
+def test_banner_dc_grid_text_is_not_drawn():
+    # BannerDC sections carry several Text= lines (PGT/PDT); GUI
+    # screenshots do not show them, and only the last line would
+    # otherwise leak through as a stray top-left inscription.
+    cir = CIR.replace("[Grid Text]\nText=\"1\"", "[Grid Text]\nText=\"PDT = x\"\nText=\"PDT = y\"\nBannerDC=True")
+    data, info = render_schematic(cir)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert info["warnings"] == []
+
+
 def test_small_ellipse_is_filled_big_ellipse_is_outline():
     # GUI: Bubble2 (8x8 units) renders as a solid dot; a 24x24
     # source circle stays hollow.  Single-comp renders put the
