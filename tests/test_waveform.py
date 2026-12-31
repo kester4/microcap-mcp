@@ -130,6 +130,24 @@ def test_render_peak_valley_markers():
     assert len(data) > 0
 
 
+def test_render_two_curves_coincident_peaks_right_at_end():
+    # Rectifier plot (sem5_lab6): input sine and half-wave output peak
+    # at the same x, so Right goes to the last sample, as in the GUI
+    # screenshots, instead of collapsing onto the Left cursor.
+    import math
+    rows = []
+    for i in range(401):
+        t = i * 1e-4
+        v1 = 70.0 * math.sin(2 * math.pi * 50 * t)
+        v2 = 69.0 * math.sin(2 * math.pi * 50 * t) if t < 0.01 else 0.0
+        rows.append([t, v1, v2])
+    table = {"columns": ["T", "V(1)", "V(2)"],
+             "units": ["(Secs)", "(V)", "(V)"], "rows": rows}
+    _, info = waveform.render_waveform(table, width=1255)
+    assert info["cursors"]["left_x"] == pytest.approx(0.005)
+    assert info["cursors"]["right_x"] == pytest.approx(0.04)
+
+
 def test_render_high_low_only():
     _, info = waveform.render_waveform(
         numeric.parse_waveform_table(SINE_TNO), markers="high_low")

@@ -798,6 +798,12 @@ def render_waveform(table: dict, *, title: str | None = None,
                 lp, rp = _peak_hits(left_col), _peak_hits(right_col)
                 lx = lp[0]["x"] if lp else _global(True, left_col)
                 rx = rp[0]["x"] if rp else _global(True, right_col)
+                if lx is not None and rx is not None and abs(rx - lx) <= 0.01 * (xmax - xmin):
+                    # Peaks (nearly) coincide: no phase to measure, so
+                    # the GUI screenshots put Right on the last sample
+                    # (sem5_lab6 rectifier plots: Left on the peak,
+                    # Right at the end of the trace).
+                    rx = max(p[0] for s in gs for p in s["points"])
             pair = (lx, rx) if lx is not None and rx is not None else None
 
         def _hit(s, cx):
