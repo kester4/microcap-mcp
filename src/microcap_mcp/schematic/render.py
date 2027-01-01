@@ -669,25 +669,33 @@ def render_schematic(text: str, *, scale: int = 2,
     xs: list[float] = []
     ys: list[float] = []
     def _collect(pt):
-        xs.append(pt[0]); ys.append(pt[1])
+        xs.append(pt[0])
+        ys.append(pt[1])
     for op, _color in wire_ops + ops:
         if op[0] == "line" or op[0] == "current":
-            _collect(op[1]); _collect(op[2])
+            _collect(op[1])
+            _collect(op[2])
         elif op[0] == "poly":
             for p in op[1]:
                 _collect(p)
         elif op[0] in ("ellipse", "rect", "meter"):
-            _collect((op[1][0], op[1][1])); _collect((op[1][2], op[1][3]))
+            _collect((op[1][0], op[1][1]))
+            _collect((op[1][2], op[1][3]))
     for _t, (x, y) in current_boxes:
-        xs += [x - 40, x + 40]; ys += [y - 12, y + 12]
+        xs += [x - 40, x + 40]
+        ys += [y - 12, y + 12]
     for _t, (x, y), _c, _size, _style in texts:
-        xs += [x, x + 40]; ys += [y, y + 20]
+        xs += [x, x + 40]
+        ys += [y, y + 20]
     for _t, (x, y) in pin_texts:
-        xs += [x, x + 40]; ys += [y - 10, y + 2]
+        xs += [x, x + 40]
+        ys += [y - 10, y + 2]
     for _n, (x, y) in node_markers:
-        xs += [x - 8, x + 8]; ys += [y - 8, y + 8]
+        xs += [x - 8, x + 8]
+        ys += [y - 8, y + 8]
     for x, y in junction_points:
-        xs += [x - 5, x + 5]; ys += [y - 5, y + 5]
+        xs += [x - 5, x + 5]
+        ys += [y - 5, y + 5]
     if not xs:
         raise ValueError("schematic has no drawable content")
     pad = 40

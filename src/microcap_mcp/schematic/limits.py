@@ -206,7 +206,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
         # Write model lines into the first [Text Area] (Page=1)
         def repl_text_area(m: re.Match) -> str:
             body = m.group(0)
-            lines = [l for l in body.splitlines() if not l.startswith("Text=")]
+            lines = [line for line in body.splitlines() if not line.startswith("Text=")]
             for model in model_lines:
                 lines.append(f"Text={model}")
             return "\n".join(lines)

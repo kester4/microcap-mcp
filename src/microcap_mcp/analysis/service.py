@@ -156,8 +156,8 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
         # Rewrite the file in the workdir with the requested analysis
         # directives (replace existing same-type directives).
         text = text0
-        lines = [l for l in text.splitlines()
-                 if not l.strip().upper().startswith((".TRAN", ".AC", ".DC", ".PRINT", ".PLOT"))]
+        lines = [line for line in text.splitlines()
+                 if not line.strip().upper().startswith((".TRAN", ".AC", ".DC", ".PRINT", ".PLOT"))]
         analysis = {"type": kind, **params}
         directives = analysis_to_directives(analysis)
         if print_expressions:
@@ -166,7 +166,7 @@ def _run_spice_analysis(path: str, kind: str, params: dict,
             # .PLOT the /IA image shows only the default curve.
             directives.append(f".PLOT {print_key} {' '.join(print_expressions)}")
         if ".END" in text.upper():
-            idx = next(i for i, l in enumerate(lines) if l.strip().upper() == ".END")
+            idx = next(i for i, line in enumerate(lines) if line.strip().upper() == ".END")
             lines[idx:idx] = directives
         else:
             lines.extend(directives + [".END"])

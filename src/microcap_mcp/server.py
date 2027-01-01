@@ -12,8 +12,6 @@ line must end with an image command (see runner.py).
 
 from __future__ import annotations
 
-import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -27,9 +25,8 @@ from .core.config import (
     ensure_workdir,
     repair_mcap_dat_paths,
     safe_output_path,
-    workdir,
 )
-from .analysis.spice import (Component, build_spice_text, parse_spice_text,
+from .analysis.spice import (build_spice_text, parse_spice_text,
                     source_dc_value)
 
 mcp = FastMCP("microcap")
@@ -949,9 +946,8 @@ def microcap_run_operating_point(
     if current is None:
         # Distinguish a non-DC source (SIN/PULSE/...) from a missing
         # one: the fix is to pass var=<supply source>, not to edit it.
-        line = next((l for l in text.splitlines()
-                     if l.strip().split()[:1] == [var]), "")
-        kind = line.split()[3] if len(line.split()) > 3 else "?"
+        line = next((src_line for src_line in text.splitlines()
+                     if src_line.strip().split()[:1] == [var]), "")
         return {"ok": False,
                 "error": (f"source {var} has no DC value to hold constant "
                           f"(line: {line.strip() or 'not found'}); "
@@ -965,7 +961,7 @@ def microcap_run_operating_point(
     # waveform table, so print_expressions would throw away the
     # values this tool exists to return.
     op_text = text
-    if not any(l.strip().upper() == ".OP" for l in op_text.splitlines()):
+    if not any(src_line.strip().upper() == ".OP" for src_line in op_text.splitlines()):
         op_text = op_text.replace(".END", ".OP\n.END", 1) \
             if ".END" in op_text.upper() else op_text + "\n.OP\n.END\n"
     op_path = p.with_name(f"{p.stem}_op.ckt")

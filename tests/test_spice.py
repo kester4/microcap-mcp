@@ -103,8 +103,8 @@ def test_transient_tstep_and_plot_from_print_expressions():
 def test_capacitor_inductor_initial_conditions():
     c = Component("capacitor", "C1", ["OUT", "0"], value="4u", params={"ic": 33})
     assert c.to_spice_line() == "C1 OUT 0 4u IC=33"
-    l = Component("inductor", "L1", ["IN", "OUT"], value="400m", params={"initial": 0})
-    assert l.to_spice_line() == "L1 IN OUT 400m IC=0"
+    ind = Component("inductor", "L1", ["IN", "OUT"], value="400m", params={"initial": 0})
+    assert ind.to_spice_line() == "L1 IN OUT 400m IC=0"
     # IC already embedded in the value is not duplicated.
     c2 = Component("capacitor", "C1", ["OUT", "0"], value="4u IC=33")
     assert c2.to_spice_line() == "C1 OUT 0 4u IC=33"

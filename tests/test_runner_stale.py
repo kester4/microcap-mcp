@@ -8,7 +8,7 @@ def test_find_output_file_prefers_newest(tmp_path):
     old = tmp_path / "x.TNO"
     old.write_text("old")
     time.sleep(0.01)
-    new = tmp_path / "X.TNO" if os.name != "nt" else tmp_path / "x2.TNO"
+    _new = tmp_path / "X.TNO" if os.name != "nt" else tmp_path / "x2.TNO"
     # Same stem, different case is the same file on Windows; use a
     # second file via a case-insensitive twin only on POSIX.  On
     # Windows the stale-cleanup in run_batch is the real guard, so

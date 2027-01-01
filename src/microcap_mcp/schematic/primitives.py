@@ -157,7 +157,7 @@ def _parse_shp(path: Path) -> dict[str, str]:
     for m in re.finditer(r"\[shapedef\]\nName=([^\n]+)\n(.*?)(?=\n\[shapedef\]|\Z)",
                          text, re.S):
         lines = ["[shapedef]", f"Name={m.group(1)}"]
-        lines.extend(l for l in m.group(2).splitlines() if not l.startswith("FColor="))
+        lines.extend(line for line in m.group(2).splitlines() if not line.startswith("FColor="))
         out[m.group(1)] = "\n".join(lines).rstrip("\n") + "\n"
     return out
 

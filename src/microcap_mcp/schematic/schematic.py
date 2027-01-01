@@ -18,7 +18,6 @@ import re
 from pathlib import Path
 
 from . import catalog, primitives
-from ..core import cirfile
 from ..core.config import MicroCapInstall
 from .limits import _finish
 

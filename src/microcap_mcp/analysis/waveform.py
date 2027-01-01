@@ -330,7 +330,7 @@ def _draw_tabs(draw, width, y, title, analysis_label):
     for kind, w in nav:
         draw.rectangle([x, y, x + w, y + 20], fill=(240, 240, 240),
                        outline=(128, 128, 128), width=1)
-        cx, cy = x + w / 2, y + 10
+        cx, _cy = x + w / 2, y + 10
         if kind == "down":
             draw.polygon([(cx - 4, y + 6), (cx + 4, y + 6), (cx, y + 15)],
                          fill=(0, 0, 0))

@@ -82,7 +82,7 @@ def parse_cir(text: str) -> dict:
         elif name == "Text Area":
             text_areas.append(
                 {"section": kv.get("Section"), "page": kv.get("Page"),
-                 "lines": [l[5:].rstrip("\r") if l.startswith("Text=") else l for l in lines if l.startswith("Text=")]}
+                 "lines": [line[5:].rstrip("\r") if line.startswith("Text=") else line for line in lines if line.startswith("Text=")]}
             )
         elif name == "compdef":
             pins = []
@@ -160,8 +160,8 @@ def set_component_attribute(text: str, part: str, key: str, value: str) -> tuple
                     akey = on.rsplit(",", 1)[-1] if on else ""
                     if akey == key:
                         out.append("[Attr]")
-                        for l in alines:
-                            out.append(f"V={value}" if l.startswith("V=") else l)
+                        for aline in alines:
+                            out.append(f"V={value}" if aline.startswith("V=") else aline)
                         seen_key = True
                     else:
                         out.append("[Attr]")
@@ -191,7 +191,7 @@ def append_component(text: str, comp: dict) -> str:
     ``comp``: {"name", "px": (x, y), "rot", "attrs": {key: value}}.
     Best effort: the caller is responsible for adding wires.
     """
-    block = [f"[Comp]", f"Name={comp['name']}", f"Px={comp['px'][0]},{comp['px'][1]}"]
+    block = ["[Comp]", f"Name={comp['name']}", f"Px={comp['px'][0]},{comp['px'][1]}"]
     if comp.get("rot"):
         block.append(f"Rot={comp['rot']}")
     block.append("")
