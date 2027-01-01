@@ -445,6 +445,63 @@ Px=200,200
     assert img.getpixel((img.width // 2, img.height // 2)) != (0, 0, 255)
 
 
+def test_diode_triangle_is_filled():
+    # Diode.root / D45 triangles (8x16 / 12x12) are filled in the
+    # GUI, unlike the same-size Jnpc clock triangle.  The fill must
+    # follow the leaf shapedef through Root=, not the size.
+    from io import BytesIO
+
+    from PIL import Image
+
+    def _cir(shapedefs: str, shape: str) -> str:
+        return f"""[Main]
+Version=12.00
+
+{shapedefs}
+
+[compdef]
+Name=Part
+Shape={shape}
+PinCnt=0
+
+[Circuit]
+
+[Comp]
+Name=Part
+Px=200,200
+
+[Schematic]
+"""
+
+    def _centre_is_blue(text: str) -> bool:
+        data, info = render_schematic(text, scale=2)
+        assert info["warnings"] == []
+        img = Image.open(BytesIO(data)).convert("RGB")
+        return img.getpixel((img.width // 2, img.height // 2)) == (0, 0, 255)
+
+    # Diode via Root="Diode.root" (as in real .cir files).
+    diode = _cir(
+        "[shapedef]\nName=Diode\nRoot=\"Diode.root\",0,0,0\n\n"
+        "[shapedef]\nName=Diode.root\nPolyClosed=3\n"
+        "PolyLine=-4,0\nPolyLine=4,-8\nPolyLine=4,8",
+        "Diode")
+    assert _centre_is_blue(diode)
+
+    # D45 diagonal diode, 12x12.
+    d45 = _cir(
+        "[shapedef]\nName=D45\nPolyClosed=3\n"
+        "PolyLine=0,0\nPolyLine=12,-12\nPolyLine=12,12",
+        "D45")
+    assert _centre_is_blue(d45)
+
+    # Same 12x12 geometry under a non-diode shape stays hollow.
+    other = _cir(
+        "[shapedef]\nName=Dot\nPolyClosed=3\n"
+        "PolyLine=0,0\nPolyLine=12,-12\nPolyLine=12,12",
+        "Dot")
+    assert not _centre_is_blue(other)
+
+
 def test_fmt_dyn_matches_gui_format():
     from microcap_mcp.render import _fmt_dyn
     assert _fmt_dyn(0.242857) == "242.857m"

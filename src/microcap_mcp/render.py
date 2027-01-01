@@ -29,6 +29,12 @@ _GRID = (0, 0, 255)     # grid text (blue)
 _NODE = (255, 0, 255)   # node numbers (magenta)
 _JUNCTION = (255, 0, 0) # pin-connection markers (red)
 
+# Leaf shapedefs whose PolyClosed triangle is a diode symbol: the GUI
+# fills it (Diode.root 8x16, D45 12x12, DIAC/Triac).  The same 8x16
+# geometry is the hollow clock triangle of Jnpc, so size alone
+# cannot decide -- the shape that defined the poly must be tracked.
+_DIODE_TRIANGLE_SHAPES = {"Diode", "Diode.root", "D45", "DIAC", "Triac"}
+
 
 def _hex_color(value: str) -> tuple[int, int, int] | None:
     m = re.search(r"Color=(#[0-9A-Fa-f]{6})", value)
@@ -316,13 +322,16 @@ def _arc_points(bbox, p1, p2, steps: int = 48) -> list[tuple[float, float]]:
             for t in range(steps + 1)]
 
 
-def _expand_shape(prims, shapes, xf, seen):
+def _expand_shape(prims, shapes, xf, seen, shape_name=""):
     """Yield absolute (pre-Px) draw ops for a shape, following Root.
 
     ``xf`` maps a point in the current shape's local coordinates to
     absolute (pre-Px) coordinates.  A Root= sub-shape is first rotated
     by its own rot code (same 0..7 encoding as component rotation),
     then translated by (dx, dy), then mapped through the parent xf.
+    ``shape_name`` is the leaf shapedef defining the current prims;
+    it decides whether a PolyClosed triangle is filled (diode
+    symbols) and is passed down through Root= recursion.
     """
     for prim in prims:
         kind = prim[0]
@@ -336,14 +345,25 @@ def _expand_shape(prims, shapes, xf, seen):
                 q = ROT_TRANSFORMS[sub_rot % 8](p[0], p[1])
                 return xf((q[0] + dx, q[1] + dy))
 
-            yield from _expand_shape(shapes[sub_name], shapes, sub_xf, seen | {sub_name})
+            yield from _expand_shape(shapes[sub_name], shapes, sub_xf,
+                                      seen | {sub_name}, sub_name)
             continue
         if kind == "line":
             yield ("line", xf(prim[1]), xf(prim[2]))
         elif kind == "current":
             yield ("current", xf(prim[1]), xf(prim[2]))
         elif kind == "poly":
-            yield ("poly", [xf(p) for p in prim[1]], prim[2])
+            # Fill decision in local coords (rotations are axis-aligned,
+            # so bbox dims are preserved): small closed triangles and
+            # diode-symbol triangles are filled; other closed
+            # triangles (e.g. the Jnpc clock symbol) stay outline-only.
+            fill = False
+            if prim[2] and len(prim[1]) > 2 and len(set(prim[1])) <= 3:
+                xs = [p[0] for p in prim[1]]
+                ys = [p[1] for p in prim[1]]
+                fill = (max(xs) - min(xs) <= 8 and max(ys) - min(ys) <= 8) \
+                    or shape_name in _DIODE_TRIANGLE_SHAPES
+            yield ("poly", [xf(p) for p in prim[1]], prim[2], fill)
         elif kind == "block":
             x1, y1, x2, y2 = prim[1]
             a = xf((x1, y1))
@@ -373,7 +393,7 @@ def _expand_shape(prims, shapes, xf, seen):
         elif kind == "arc":
             # Sample in local coords, then transform each point.
             pts = _arc_points(prim[1], prim[2], prim[3])
-            yield ("poly", [xf(p) for p in pts], False)
+            yield ("poly", [xf(p) for p in pts], False, False)
         elif kind == "text":
             yield ("text", prim[1], xf((prim[2], prim[3])),
                    prim[4] if len(prim) > 4 else 12,
@@ -387,7 +407,8 @@ def _shift_op(op, px):
         return (kind, (op[1][0] + px[0], op[1][1] + px[1]),
                 (op[2][0] + px[0], op[2][1] + px[1]))
     if kind == "poly":
-        return (kind, [(p[0] + px[0], p[1] + px[1]) for p in op[1]], op[2])
+        return (kind, [(p[0] + px[0], p[1] + px[1]) for p in op[1]], op[2],
+                op[3] if len(op) > 3 else False)
     if kind in ("ellipse", "rect"):
         return (kind, (op[1][0] + px[0], op[1][1] + px[1],
                        op[1][2] + px[0], op[1][3] + px[1]))
@@ -611,7 +632,7 @@ def render_schematic(text: str, *, scale: int = 2,
             attr_map = {a["key"]: a["value"] for a in comp.get("attrs", []) if a["key"]}
             for op in _expand_shape(shapes[shape_name], shapes,
                                     lambda p, rot=rot: ROT_TRANSFORMS[rot % 8](p[0], p[1]),
-                                    set()):
+                                    set(), shape_name):
                 if op[0] == "current" and shape_name != "Animated Meter":
                     continue  # not visible in GUI screenshots
                 # The Animated Meter's Current primitive IS visible:
@@ -971,18 +992,13 @@ def render_schematic(text: str, *, scale: int = 2,
             draw.line([b, (tip[0] - perp[0], tip[1] - perp[1])], fill=color, width=lw)
         elif op[0] == "poly":
             pts = [S(p) for p in op[1]]
-            # GUI fills only small closed triangles (<=8 units in
-            # both dimensions: emitter arrows, source arrowheads,
-            # Arrow2).  Larger triangles stay outline-only — the
-            # clock symbol on flip-flops (Jnpc: 8x16) is hollow in
-            # GUI screenshots.  Larger closed polygons (Input/Output
-            # ports, Arrow3) stay outline-only too.  PolyClosed=4
-            # with a duplicate point is a triangle in disguise.
-            xs = [p[0] for p in op[1]]
-            ys = [p[1] for p in op[1]]
-            small_tri = (op[2] and len(pts) > 2 and len(set(op[1])) <= 3
-                         and max(xs) - min(xs) <= 8 and max(ys) - min(ys) <= 8)
-            if small_tri:
+            # The fill decision was made in _expand_shape: small
+            # closed triangles and diode-symbol triangles (Diode.root
+            # 8x16, D45 12x12) are filled; other closed triangles
+            # (the Jnpc clock symbol, same 8x16 geometry) and larger
+            # closed polygons (Input/Output ports, Arrow3) stay
+            # outline-only, as in GUI screenshots.
+            if len(op) > 3 and op[3]:
                 draw.polygon(pts, fill=color, outline=color, width=lw)
             elif op[2] and len(pts) > 2:
                 draw.polygon(pts, outline=color, width=lw)
