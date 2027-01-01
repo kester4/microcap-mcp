@@ -19,7 +19,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import cursors, numeric, runner, waveform
+from .analysis import cursors, numeric, runner, waveform
 from .schematic import catalog, render, schematic
 from .core import cirfile
 from .core.config import (
@@ -29,7 +29,7 @@ from .core.config import (
     safe_output_path,
     workdir,
 )
-from .spice import (Component, _parse_eng, analysis_to_directives,
+from .analysis.spice import (Component, _parse_eng, analysis_to_directives,
                     build_spice_text, parse_spice_text, source_dc_value,
                     validate_print_expressions)
 

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from microcap_mcp.runner import _apage_names, build_batch_lines
+from microcap_mcp.analysis.runner import _apage_names, build_batch_lines
 
 
 def test_batch_line_ends_with_image_command():

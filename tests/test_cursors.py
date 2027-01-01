@@ -2,8 +2,8 @@ import math
 
 import pytest
 
-from microcap_mcp import cursors, numeric
-from microcap_mcp.spice import build_spice_text
+from microcap_mcp.analysis import cursors, numeric
+from microcap_mcp.analysis.spice import build_spice_text
 
 # A sine-like transient: T, V(IN), V(OUT) with known extrema.
 SINE_TNO = """Interpolated Waveform Values

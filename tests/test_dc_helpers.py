@@ -1,7 +1,7 @@
 from microcap_mcp.server import (_cir_dc_source, _component_from_dict,
                                  _default_printstep, microcap_run_analysis,
                                  microcap_run_operating_point)
-from microcap_mcp.spice import source_dc_value, validate_print_expressions
+from microcap_mcp.analysis.spice import source_dc_value, validate_print_expressions
 
 CKT = "* t\nV1 IN 0 DC 20\nV2 OUT 0 DC 25\nR1 IN OUT 100\nR3 OUT 0 25\nQ1 OUT IN 0 2N2222\n.END\n"
 

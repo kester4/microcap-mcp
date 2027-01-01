@@ -1,4 +1,4 @@
-from microcap_mcp.numeric import parse_batch_doc, parse_numeric_output
+from microcap_mcp.analysis.numeric import parse_batch_doc, parse_numeric_output
 
 TNO = """********************************************************************************
 ***                        Transient Analysis of RC                           ***

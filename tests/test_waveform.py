@@ -1,6 +1,6 @@
 import pytest
 
-from microcap_mcp import numeric, waveform
+from microcap_mcp.analysis import numeric, waveform
 
 SINE_TNO = """Interpolated Waveform Values
 ============================

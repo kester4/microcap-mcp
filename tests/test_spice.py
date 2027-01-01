@@ -1,4 +1,4 @@
-from microcap_mcp.spice import (Component, analysis_to_directives,
+from microcap_mcp.analysis.spice import (Component, analysis_to_directives,
                                 build_spice_text, parse_spice_text)
 
 

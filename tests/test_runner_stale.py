@@ -1,7 +1,7 @@
 import os
 import time
 
-from microcap_mcp import runner
+from microcap_mcp.analysis import runner
 
 
 def test_find_output_file_prefers_newest(tmp_path):

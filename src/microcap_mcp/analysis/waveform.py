@@ -25,8 +25,8 @@ import math
 import re
 
 from . import cursors
-from .core.cirfile import _kv, split_sections
-from .schematic.render import _font
+from ..core.cirfile import _kv, split_sections
+from ..schematic.render import _font
 
 _AXIS = (0, 0, 255)        # axis / title text (blue, as in the GUI)
 _GRID = (180, 180, 180)    # dashed grid
