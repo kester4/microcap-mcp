@@ -23,7 +23,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from .config import MicroCapInstall
+from .core.config import MicroCapInstall
 
 ANALOG_RED = [
     "Passive Components",

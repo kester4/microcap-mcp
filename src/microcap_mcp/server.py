@@ -19,8 +19,9 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import catalog, cirfile, cursors, numeric, render, runner, schematic, waveform
-from .config import (
+from . import catalog, cursors, numeric, render, runner, schematic, waveform
+from .core import cirfile
+from .core.config import (
     detect_install,
     ensure_workdir,
     repair_mcap_dat_paths,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .config import MicroCapInstall
+from .core.config import MicroCapInstall
 
 
 def list_examples(install: MicroCapInstall, kind: str = "all", limit: int = 200) -> list[dict]:

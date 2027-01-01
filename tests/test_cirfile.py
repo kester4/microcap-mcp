@@ -1,4 +1,4 @@
-from microcap_mcp.cirfile import parse_cir, set_component_attribute
+from microcap_mcp.core.cirfile import parse_cir, set_component_attribute
 
 SAMPLE = """[Main]
 FileType=CIR

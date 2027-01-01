@@ -1,7 +1,7 @@
 import pytest
 
 from microcap_mcp import schematic
-from microcap_mcp.config import detect_install
+from microcap_mcp.core.config import detect_install
 
 
 def test_build_rc_schematic():
@@ -44,7 +44,7 @@ def test_set_limits_adds_missing_keys_and_dc_source():
 
 
 def test_inject_missing_defs(tmp_path):
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     donor = tmp_path / "donor.cir"
     donor.write_text(
         "[shapedef]\nName=Nand.root\nLine=0,0,8,0\n\n"
@@ -76,7 +76,7 @@ def test_dclock_is_macro_with_param_attrs():
 
 
 def test_filter_binary_models_drops_library_definitions(tmp_path):
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     (tmp_path / "on_semi.lbr").write_bytes(b"\x00\x01 2N2222 \x00 LF155A \x00 Generic")
     (tmp_path / "cs.lib").write_text(".MODEL 2N2222 NPN (IS=2.20f)\n")
     inst = MicroCapInstall(library_dir=tmp_path)
@@ -96,7 +96,7 @@ def test_filter_binary_models_drops_library_definitions(tmp_path):
 def test_filter_binary_models_keeps_source_models_with_library_names(tmp_path):
     # Regression (task 01): 60HZ exists in utility.lbr, but a custom
     # SIN definition must override the library default, not be dropped.
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     (tmp_path / "utility.lbr").write_bytes(b"\x00 60HZ \x00 PULSE1 \x00 LF155A")
     (tmp_path / "ltopamp.lib").write_text(".MODEL LF155A OPA (GBW=1M)\n")
     inst = MicroCapInstall(library_dir=tmp_path)
@@ -115,7 +115,7 @@ def test_filter_binary_models_keeps_pul_type(tmp_path):
     # Regression (task 16): hand-built pulse sources use model type
     # PUL (".MODEL PULSE PUL (...)"), not PULSE; the line must be
     # kept even though "PULSE" is a library name.
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     (tmp_path / "utility.lbr").write_bytes(b"\x00 PULSE \x00")
     inst = MicroCapInstall(library_dir=tmp_path)
     kept, dropped = schematic._filter_binary_models(
@@ -347,7 +347,7 @@ def test_free_diagonal_wire_annotations_and_fit_view():
     assert '[Grid Text]\nText="0"\nPx=530,460' in text
     assert "SB 3=" in text and "Scale 3=" in text  # view fit written
     # diagonal wire joins its endpoints in nets (EA Minus + Ground)
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     nets = schematic.compute_nets(parse_cir(text))
     ground = next(n for n in nets["nets"] if n["ground"])
     assert {p["part"] for p in ground["pins"]} == {"EA", "GND"}
@@ -372,7 +372,7 @@ def test_finish_yrng_override():
 
 
 def test_compute_nets_from_parse():
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     text = """[compdef]
 Name=Resistor
 PinCnt=2
@@ -421,7 +421,7 @@ Pxs=100,200,100,248
 
 
 def test_pullup_builtin_compdef_injected(tmp_path):
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     inst = MicroCapInstall(data_dir=tmp_path)  # empty DATA: no Pullup anywhere
     out = schematic._inject_missing_defs("[Main]\n[Circuit]\n", ["Pullup"], inst)
     assert "[compdef]\nName=Pullup" in out
@@ -435,7 +435,7 @@ def test_pullup_builtin_compdef_injected(tmp_path):
 def test_or4_builtin_compdef_injected(tmp_path):
     # Regression (task 19): Or4 has no compdef in DATA; the builder
     # must inject the built-in definition and report its pins.
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     inst = MicroCapInstall(data_dir=tmp_path)  # empty DATA: no Or4 anywhere
     out = schematic._inject_missing_defs("[Main]\n[Circuit]\n", ["Or4"], inst)
     assert "[compdef]\nName=Or4" in out
@@ -447,7 +447,7 @@ def test_or4_builtin_compdef_injected(tmp_path):
 
 
 def test_compute_nets_unconnected_pins_consume_node_numbers():
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     # JKFF-style: PREB and CLRB unconnected (no wires), then CLKB.
     text = """[compdef]
 Name=JKFF
@@ -507,7 +507,7 @@ Pxs=328,360,328,360
 def test_compute_nets_connector_pins_have_no_node_number():
     # Tie/Jumper/Short pins are wiring aids: no net, no number, and
     # they do not shift the numbering of real pins (GUI shows none).
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     text = """[compdef]
 Name=Tie
 Definition=Tie
@@ -544,7 +544,7 @@ V=U2
 def test_compute_nets_jumper_merges_pins_short_keeps_separate():
     # GUI (circuit_rotations_connectors): V1 -> Jumper -> R1 is one
     # node (1); a Short diagonal's two pins are separate nodes.
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     text = """[compdef]
 Name=Jumper
 Definition=Jumper
@@ -609,7 +609,7 @@ Pxs=148,100,244,100
 
 
 def test_compute_nets_predicted_node_numbers():
-    from microcap_mcp.cirfile import parse_cir
+    from microcap_mcp.core.cirfile import parse_cir
     text = """[compdef]
 Name=Sine Source
 PinCnt=2
@@ -785,7 +785,7 @@ def test_build_schematic_free_digital_and_waveforms():
 def test_unknown_timing_model_warns_do_typo(tmp_path, monkeypatch):
     # DO_EFF (letter O, as printed in some methods) is not a model;
     # warn with the D0_EFF correction instead of failing at batch.
-    from microcap_mcp.config import MicroCapInstall
+    from microcap_mcp.core.config import MicroCapInstall
     fake = tmp_path / "tpl.cir"
     fake.write_text("[Main]\n[Circuit]\n[Comp]\nName=X\n[Wire]\n"
                     "[Schematic]\n", encoding="utf-8")

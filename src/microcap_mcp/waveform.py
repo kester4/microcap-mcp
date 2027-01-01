@@ -25,7 +25,7 @@ import math
 import re
 
 from . import cursors
-from .cirfile import _kv, split_sections
+from .core.cirfile import _kv, split_sections
 from .render import _font
 
 _AXIS = (0, 0, 255)        # axis / title text (blue, as in the GUI)

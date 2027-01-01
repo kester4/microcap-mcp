@@ -1,5 +1,5 @@
 from microcap_mcp import catalog
-from microcap_mcp.config import MicroCapInstall
+from microcap_mcp.core.config import MicroCapInstall
 
 
 def _stub(tmp_path):

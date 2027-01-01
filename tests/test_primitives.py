@@ -1,7 +1,7 @@
 import pytest
 
 from microcap_mcp import primitives, schematic
-from microcap_mcp.config import MicroCapInstall, detect_install
+from microcap_mcp.core.config import MicroCapInstall, detect_install
 
 CMP = """[group]
 Name="Analog Primitives"

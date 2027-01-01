@@ -17,8 +17,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import catalog, cirfile, primitives
-from .config import MicroCapInstall
+from . import catalog, primitives
+from .core import cirfile
+from .core.config import MicroCapInstall
 
 # schematic name -> (attribute key, SPICE kind)
 TWO_TERMINAL = {

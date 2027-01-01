@@ -16,8 +16,8 @@ import subprocess
 from pathlib import Path
 
 from . import numeric
-from .config import MicroCapInstall
-from .cirfile import parse_cir
+from .core.config import MicroCapInstall
+from .core.cirfile import parse_cir
 
 ANALYSIS_FLAGS = {
     "transient": "/T",

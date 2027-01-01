@@ -19,7 +19,7 @@ import math
 import re
 from pathlib import Path
 
-from .cirfile import split_sections, _kv
+from .core.cirfile import split_sections, _kv
 from .schematic import ROT_TRANSFORMS
 
 _INK = (0, 0, 255)      # components (blue, as in generated .cir [Page])
@@ -787,7 +787,7 @@ def render_schematic(text: str, *, scale: int = 2,
     node_markers: list[tuple[str, tuple[float, float]]] = []
     if show_nodes and circuit_show_nodes:
         try:
-            from . import cirfile as _cirfile
+            from .core import cirfile as _cirfile
             from . import schematic as _schematic
             nets = _schematic.compute_nets(_cirfile.parse_cir(text))
             seen_pos: set[tuple[int, int]] = set()

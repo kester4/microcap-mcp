@@ -1,7 +1,7 @@
 import pytest
 
 from microcap_mcp import schematic
-from microcap_mcp.config import detect_install
+from microcap_mcp.core.config import detect_install
 
 
 def test_d45_diagonal_pins():
