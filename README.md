@@ -108,10 +108,15 @@ run"). Сервер это учитывает автоматически. Чис
 
 ## Ограничения
 
-- Dynamic AC/DC, Monte Carlo, Optimizer — только через GUI
-  (batch-флагов для них нет); их `.DDNO`/`.DANO` разбираются
+- Dynamic AC/DC — только через GUI: флаги `/DYNAMIC_AC` /
+  `/DYNAMIC_DC` есть в мануале, но batch-режим их отклоняет
+  («Did not specify what to run»). В MCP Dynamic эмулируется:
+  значения считаются обычными AC/DC на эквивалентном `.ckt`, а
+  аннотации рисуются через `dynamic` в `microcap_render_schematic`;
+  готовые `.DDNO`/`.DANO` из GUI разбираются
   (`microcap_parse_numeric`), а лимиты `DynamicAC`/`DynamicDC`
   в `.cir` можно задать через `analysis_limits`.
+- Monte Carlo, Optimizer — только через GUI (batch-флагов нет).
 - Многоклеммные детали (BJT, MOSFET, операционники) в `.cir`
   размещаются без автопроводов: геометрия пинов хранится в
   shape-файлах. Для них надёжный путь — `.ckt`.
