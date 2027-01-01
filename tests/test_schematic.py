@@ -1,6 +1,6 @@
 import pytest
 
-from microcap_mcp.schematic import schematic
+from microcap_mcp.schematic import limits, schematic
 from microcap_mcp.core.config import detect_install
 
 
@@ -37,9 +37,9 @@ def test_build_rc_schematic():
 
 def test_set_limits_adds_missing_keys_and_dc_source():
     text = "[Limits]\nAnalysis=DynamicDC\nPlaceText=True\n\n[Limits]\nAnalysis=DC\nI1Range=1,0,1\nI1=NONE\nNPts=2\n"
-    text = schematic._set_limits(text, "DynamicDC", {"Temp": "27", "SliderPer": "10"})
+    text = limits._set_limits(text, "DynamicDC", {"Temp": "27", "SliderPer": "10"})
     assert "Temp=27" in text and "SliderPer=10" in text
-    text = schematic._set_limits(text, "DC", {"I1": "V1"})
+    text = limits._set_limits(text, "DC", {"I1": "V1"})
     assert "I1=V1" in text
 
 
@@ -128,7 +128,7 @@ def test_finish_tmax_alias():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
             "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
-    out = schematic._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
+    out = limits._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
     assert "TMax=150n" in out and "XRng=150n,0" in out
 
 
@@ -136,7 +136,7 @@ def test_finish_tstart():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
             "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
-    out = schematic._finish(text, {"transient": {"tstop": "150m", "tstart": "0.001m"}}, None, "R1")
+    out = limits._finish(text, {"transient": {"tstop": "150m", "tstart": "0.001m"}}, None, "R1")
     assert "TStart=0.001m" in out
 
 
@@ -147,7 +147,7 @@ def test_finish_white_graph_background():
             "[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
             "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
-    out = schematic._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
+    out = limits._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
     assert "Graph Background=#FFFFFF" in out
     assert "#000000" not in out
 
@@ -160,7 +160,7 @@ def test_finish_enables_dynamic_display_flags():
             "[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
             "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
-    out = schematic._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
+    out = limits._finish(text, {"transient": {"tmax": "150n"}}, None, "R1")
     assert "Show Nodes=True" in out
     assert "Show Voltages=True" in out
     assert "Show Current=True" in out
@@ -366,7 +366,7 @@ def test_finish_yrng_override():
     text = ("[Limits]\nAnalysis=Transient\nTMax=10m\nNPts=51\n\n"
             "[WaveForm]\nAnalysis=Transient\nPlt=1\nAliasID=1\nXExp=T\n"
             "YExp=v(R1)\nXRng=10m,0\nYRng=80,-80\n")
-    out = schematic._finish(text, {"transient": {"tstop": "10m", "yrng": "10,-10"}}, None, "R1")
+    out = limits._finish(text, {"transient": {"tstop": "10m", "yrng": "10,-10"}}, None, "R1")
     assert "YRng=10,-10" in out
     assert "XRng=10m,0" in out
 
