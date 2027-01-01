@@ -20,6 +20,7 @@ from pathlib import Path
 from . import catalog, primitives
 from ..core import cirfile
 from ..core.config import MicroCapInstall
+from ..core.units import norm_meg
 
 # schematic name -> (attribute key, SPICE kind)
 TWO_TERMINAL = {
@@ -304,14 +305,6 @@ def _find_template(install: MicroCapInstall, needed_names: list[str]) -> Path | 
         if score == len(set(needed_names)) and "Type=Macro" not in text:
             return p
     return best
-
-
-def _norm_freq_value(value) -> str:
-    """Micro-Cap's .cir Frequency Range rejects a bare ``M`` suffix
-    (``20M`` -> "high limit must be < 1e30"); ``Meg`` is accepted."""
-    s = str(value)
-    m = re.match(r"^([+-]?[\d.]+)[Mm]$", s)
-    return f"{m.group(1)}Meg" if m else s
 
 
 def _block_by_name(text: str, header: str, name: str) -> str | None:
@@ -823,7 +816,7 @@ def _finish(out: str, analysis_limits: dict | None, model_lines: list[str] | Non
             )
         if "ac" in analysis_limits:
             lim = analysis_limits["ac"]
-            fmax, fmin = _norm_freq_value(lim.get("fmax", "100k")), _norm_freq_value(lim.get("fmin", 1))
+            fmax, fmin = norm_meg(lim.get("fmax", "100k")), norm_meg(lim.get("fmin", 1))
             out = _set_limits(out, "AC", {
                 "FRange": f"{fmax},{fmin}",
                 "NPts": str(lim.get("npts", 101)),

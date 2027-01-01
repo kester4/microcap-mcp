@@ -13,6 +13,8 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from ..core.units import norm_meg, parse_eng
+
 LETTERS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # Device first letters that Micro-Cap recognises as SPICE devices.
 DEVICE_LETTERS = set("RCLVDIMJQXSW")
@@ -178,23 +180,6 @@ def _source_line(part: str, letter: str, nodes: list[str], stype: str | None, pa
     raise ValueError(f"{part}: unsupported source type {stype}")
 
 
-def _norm_freq(value) -> str:
-    """Micro-Cap rejects a bare ``M`` frequency suffix; use ``Meg``."""
-    s = str(value)
-    m = re.match(r"^([+-]?[\d.]+)[Mm]$", s)
-    return f"{m.group(1)}Meg" if m else s
-
-
-def _parse_eng(value) -> float | None:
-    """Numeric value of an engineering string like '1', '100k', '20Meg'."""
-    m = re.match(r"^\s*([+-]?[\d.]+)\s*(k|Meg|M|m|u|n|p)?\s*$", str(value))
-    if not m:
-        return None
-    mult = {"k": 1e3, "Meg": 1e6, "M": 1e6, "m": 1e-3, "u": 1e-6,
-            "n": 1e-9, "p": 1e-12}.get(m.group(2), 1.0)
-    return float(m.group(1)) * mult
-
-
 def _fmt_num(x) -> str:
     if isinstance(x, float) and x.is_integer():
         return str(int(x))
@@ -225,11 +210,11 @@ def analysis_to_directives(analysis: dict) -> list[str]:
             # counts points per decade, so convert a total-point
             # request to per-decade (1..20Meg, 1001 pts -> 138/decade).
             sweep = "DEC"
-            lo, hi = _parse_eng(analysis.get("fmin", 1)), _parse_eng(analysis.get("fmax", "100k"))
+            lo, hi = parse_eng(analysis.get("fmin", 1)), parse_eng(analysis.get("fmax", "100k"))
             if lo and hi and hi > lo:
                 npts = max(2, math.ceil(npts / math.log10(hi / lo)))
         out.append(f".AC {sweep} {npts} "
-                   f"{_norm_freq(analysis.get('fmin', 1))} {_norm_freq(analysis.get('fmax', '100k'))}")
+                   f"{norm_meg(analysis.get('fmin', 1))} {norm_meg(analysis.get('fmax', '100k'))}")
     elif kind == "dc":
         sweep = (analysis.get("sweep") or "LIN").upper()
         var = analysis.get("var", "V1")

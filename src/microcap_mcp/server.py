@@ -29,7 +29,8 @@ from .core.config import (
     safe_output_path,
     workdir,
 )
-from .analysis.spice import (Component, _parse_eng, analysis_to_directives,
+from .core.units import format_eng, parse_eng
+from .analysis.spice import (Component, analysis_to_directives,
                     build_spice_text, parse_spice_text, source_dc_value,
                     validate_print_expressions)
 
@@ -856,20 +857,11 @@ def microcap_run_analysis(
         return {"ok": False, "error": str(exc)}
 
 
-def _eng_str(value: float) -> str:
-    """Short engineering string for a time step, e.g. 0.0001 -> '100u'."""
-    for suffix, scale in (("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12)):
-        if value >= scale:
-            mant = value / scale
-            return f"{mant:g}{suffix}" if mant >= 1 else f"{mant:g}"
-    return f"{value:g}"
-
-
 def _default_printstep(path: str, tstop: str, npts: int) -> str:
     """printstep from npts/tstop (a fixed 1u over a long tstop writes
     a multi-MB .TNO and can flood the MCP stdout)."""
-    stop = _parse_eng(tstop)
-    return _eng_str(stop / (npts - 1)) if stop and npts > 1 else "1u"
+    stop = parse_eng(tstop)
+    return format_eng(stop / (npts - 1)) if stop and npts > 1 else "1u"
 
 
 @mcp.tool()
@@ -919,15 +911,6 @@ def microcap_run_transient(
     return result
 
 
-def _parse_freq(value) -> float | None:
-    """Numeric frequency from a value like '50', '100k', '1Meg'."""
-    m = re.match(r"^\s*([+-]?[\d.]+)\s*(k|Meg|M|m|u)?\s*$", str(value))
-    if not m:
-        return None
-    mult = {"k": 1e3, "Meg": 1e6, "M": 1e6, "m": 1e-3, "u": 1e-6}.get(m.group(2), 1.0)
-    return float(m.group(1)) * mult
-
-
 def _ac_range(fmin: str, fmax: str, npts: int) -> tuple[str, str, int, float | None]:
     """Expand a single-frequency AC request to a ±1% sweep.
 
@@ -936,7 +919,7 @@ def _ac_range(fmin: str, fmax: str, npts: int) -> tuple[str, str, int, float | N
     the requested frequency (microcap_go_to_x).  Returns
     (fmin, fmax, npts, requested_frequency_or_None).
     """
-    lo, hi = _parse_freq(fmin), _parse_freq(fmax)
+    lo, hi = parse_eng(fmin), parse_eng(fmax)
     if lo is None or hi is None or lo != hi or lo <= 0:
         return fmin, fmax, npts, None
     return str(lo * 0.99), str(lo * 1.01), max(npts, 3), lo
