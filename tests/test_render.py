@@ -1,4 +1,4 @@
-from microcap_mcp.render import render_schematic
+from microcap_mcp.schematic.render import render_schematic
 
 CIR = """[Main]
 Version=12.00
@@ -110,7 +110,7 @@ def _red_blobs(data):
 
 
 def test_arc_sweeps_the_long_way_for_nand():
-    from microcap_mcp.render import _arc_points
+    from microcap_mcp.schematic.render import _arc_points
     # Nand.root arc: (25,24) -> (24,-6) must bulge right through (40,8),
     # not through the left side of the ellipse.
     pts = _arc_points((11, -4, 40, 20), (25, 24), (24, -6))
@@ -503,7 +503,7 @@ Px=200,200
 
 
 def test_fmt_dyn_matches_gui_format():
-    from microcap_mcp.render import _fmt_dyn
+    from microcap_mcp.schematic.render import _fmt_dyn
     assert _fmt_dyn(0.242857) == "242.857m"
     assert _fmt_dyn(4.286) == "4.286"
     assert _fmt_dyn(-20) == "-20"

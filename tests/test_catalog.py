@@ -1,4 +1,4 @@
-from microcap_mcp import catalog
+from microcap_mcp.schematic import catalog
 from microcap_mcp.core.config import MicroCapInstall
 
 

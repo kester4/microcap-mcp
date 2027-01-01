@@ -19,7 +19,8 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from . import catalog, cursors, numeric, render, runner, schematic, waveform
+from . import cursors, numeric, runner, waveform
+from .schematic import catalog, render, schematic
 from .core import cirfile
 from .core.config import (
     detect_install,
@@ -204,7 +205,7 @@ def microcap_primitive_catalog(category: str | None = None,
     Filter by *category* (e.g. "SMPS") or *top* ("Analog Primitives"
     / "Digital Primitives").
     """
-    from . import primitives as _prim
+    from .schematic import primitives as _prim
     inst = _install()
     prim = _prim.load_primitives(inst)
     if not prim.available():
@@ -257,7 +258,7 @@ def microcap_create_primitive_gallery(category: str | None = None,
                  "components": [c["name"] for c in f["components"]],
                  "warnings": f.get("warnings", [])}
         if render:
-            from . import render as _render
+            from .schematic import render as _render
             try:
                 data, info = _render.render_schematic(f["text"], scale=scale)
                 png = safe_output_path(f["filename"].replace(".cir", ".png"))

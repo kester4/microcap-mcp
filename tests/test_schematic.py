@@ -1,6 +1,6 @@
 import pytest
 
-from microcap_mcp import schematic
+from microcap_mcp.schematic import schematic
 from microcap_mcp.core.config import detect_install
 
 

@@ -18,8 +18,8 @@ import re
 from pathlib import Path
 
 from . import catalog, primitives
-from .core import cirfile
-from .core.config import MicroCapInstall
+from ..core import cirfile
+from ..core.config import MicroCapInstall
 
 # schematic name -> (attribute key, SPICE kind)
 TWO_TERMINAL = {

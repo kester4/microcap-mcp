@@ -3,7 +3,7 @@
 Expected positions are taken from wire endpoints in hand-built lab
 schematics (NPN, Opamp, JKFF, Nand2, Stim1, Pullup, DClock).
 """
-from microcap_mcp.schematic import (parse_compdef_pins, pin_position,
+from microcap_mcp.schematic.schematic import (parse_compdef_pins, pin_position,
                                     pin_positions, _wire_warnings)
 
 TEMPLATE = """[compdef]
