@@ -110,7 +110,7 @@ def _red_blobs(data):
 
 
 def test_arc_sweeps_the_long_way_for_nand():
-    from microcap_mcp.schematic.render import _arc_points
+    from microcap_mcp.schematic.shapes import _arc_points
     # Nand.root arc: (25,24) -> (24,-6) must bulge right through (40,8),
     # not through the left side of the ellipse.
     pts = _arc_points((11, -4, 40, 20), (25, 24), (24, -6))

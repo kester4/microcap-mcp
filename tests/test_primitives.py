@@ -225,7 +225,7 @@ Style=8192
 def test_textinfo_height_is_fifth_number_not_negative_y():
     # TextInfo=37,-22,87,-8 , -11,...: y=-22 must not be read as
     # the font height (that made "AC Model" render twice too large).
-    from microcap_mcp.schematic.render import _parse_shapedefs
+    from microcap_mcp.schematic.shapes import _parse_shapedefs
     prims = _parse_shapedefs(
         '[shapedef]\nName=X\nText="AC Model"\n'
         'TextInfo=37,-22,87,-8 , -11,0,"Arial"\n')
@@ -234,7 +234,7 @@ def test_textinfo_height_is_fifth_number_not_negative_y():
 
 def test_textinfo_style_is_sixth_number():
     # TextInfo=..., -13,6,...: style 6 = bold (2) + italic (4), as on CPM.
-    from microcap_mcp.schematic.render import _parse_shapedefs
+    from microcap_mcp.schematic.shapes import _parse_shapedefs
     prims = _parse_shapedefs(
         '[shapedef]\nName=CPM\nText="CPM"\n'
         'TextInfo=43,0,74,16 , -13,6,"Arial"\n')
@@ -244,7 +244,7 @@ def test_textinfo_style_is_sixth_number():
 def test_root_rot_and_expansion():
     # NFV draws TextN.Root/TextF.Root rotated 90 deg (rot=1) inside
     # the circle; the sub-shape must be rotated before translation.
-    from microcap_mcp.schematic.render import _parse_shapedefs, _expand_shape
+    from microcap_mcp.schematic.shapes import _parse_shapedefs, _expand_shape
     from microcap_mcp.schematic.schematic import ROT_TRANSFORMS
     shapes = _parse_shapedefs(
         '[shapedef]\nName=N\nLine=0,8,0,0\nLine=0,0,5,8\nLine=5,8,5,0\n'
